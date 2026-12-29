@@ -67,6 +67,9 @@ private fun DaileyRoot() {
     var authLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var authInfo by remember { mutableStateOf<String?>(null) }
+    var authSuggestRegister by remember { mutableStateOf(false) }
+    var authShakeTick by remember { mutableStateOf(0) }
+    var authAutoSignInTick by remember { mutableStateOf(0) }
 
     var appData by remember { mutableStateOf(db.loadAll()) }
     var tab by remember { mutableStateOf(0) }
@@ -99,6 +102,30 @@ private fun DaileyRoot() {
         }
     }
 
+    fun upsertAccount(acc: AccountItem) {
+        db.upsertAccount(acc, markDirty = true)
+        reloadLocal()
+        runSync()
+    }
+
+    fun deleteAccount(acc: AccountItem) {
+        db.upsertAccount(acc.copy(isDeleted = true, updatedAt = nowIso(), isDirty = true), markDirty = true)
+        reloadLocal()
+        runSync()
+    }
+
+    fun upsertCategory(cat: CategoryItem) {
+        db.upsertCategory(cat, markDirty = true)
+        reloadLocal()
+        runSync()
+    }
+
+    fun deleteCategory(cat: CategoryItem) {
+        db.upsertCategory(cat.copy(isDeleted = true, updatedAt = nowIso(), isDirty = true), markDirty = true)
+        reloadLocal()
+        runSync()
+    }
+
     LaunchedEffect(loggedIn) {
         if (loggedIn) {
             reloadLocal()
@@ -111,25 +138,58 @@ private fun DaileyRoot() {
             loading = authLoading,
             errorMsg = authError,
             infoMsg = authInfo,
+            suggestRegister = authSuggestRegister,
+            shakeTick = authShakeTick,
+            autoSignInTick = authAutoSignInTick,
+            onClearMessages = {
+                authError = null
+                authInfo = null
+                authSuggestRegister = false
+            },
             onSignIn = { em, pw ->
-                authLoading = true; authError = null; authInfo = null
+                authLoading = true
+                authError = null
+                authInfo = null
+                authSuggestRegister = false
                 exec.execute {
                     val res = api.signIn(em, pw)
                     main.post {
                         authLoading = false
-                        if (res.ok) loggedIn = true else authError = res.error
+                        if (res.ok) {
+                            loggedIn = true
+                        } else {
+                            authShakeTick++
+                            when (res.code) {
+                                "USER_NOT_FOUND" -> {
+                                    authInfo = res.error
+                                    authSuggestRegister = true
+                                }
+                                "MAYBE_NEW_USER" -> {
+                                    authError = res.error
+                                    authSuggestRegister = true
+                                }
+                                else -> authError = res.error
+                            }
+                        }
                     }
                 }
             },
             onSignUp = { em, pw ->
-                authLoading = true; authError = null; authInfo = null
+                authLoading = true
+                authError = null
+                authInfo = null
+                authSuggestRegister = false
                 exec.execute {
                     val res = api.signUp(em, pw)
                     main.post {
                         authLoading = false
                         if (res.ok) {
                             if (res.data == "SIGNED_IN") loggedIn = true else authInfo = res.data
-                        } else authError = res.error
+                        } else {
+                            authShakeTick++
+                            authError = res.error
+                            if (res.code == "USER_EXISTS") authAutoSignInTick++
+                        }
                     }
                 }
             }
@@ -183,7 +243,8 @@ private fun DaileyRoot() {
                     data = appData,
                     displayCurrency = displayCurrency,
                     onAccountClick = { id -> filterAccId = id; filterCatId = null; filterPoolId = null; tab = 1 },
-                    onAddAccount = { acc -> db.upsertAccount(acc, markDirty = true); reloadLocal(); runSync() }
+                    onUpsertAccount = { upsertAccount(it) },
+                    onDeleteAccount = { deleteAccount(it) }
                 )
                 3 -> MoreScreen(
                     email = session.email ?: "",
@@ -196,14 +257,15 @@ private fun DaileyRoot() {
                     onDisplayCurrencyChange = { code -> displayCurrency = code; session.displayCurrency = code },
                     onUpdateCurrency = { cur -> db.upsertCurrency(cur, markDirty = true); reloadLocal(); runSync() },
                     onMonthStartChange = { d -> monthStartDay = d; session.monthStartDay = d },
-                    onAddCategory = { cat -> db.upsertCategory(cat, markDirty = true); reloadLocal(); runSync() },
+                    onUpsertCategory = { upsertCategory(it) },
+                    onDeleteCategory = { deleteCategory(it) },
                     onExportCsv = {
                         val accMap = appData.accounts.associateBy { it.id }
                         val catMap = appData.categories.associateBy { it.id }
-                        val sb = StringBuilder("Date,Type,Account,Category,Amount,Currency,Title,Note\n")
+                        val sb = StringBuilder("Date,Type,Account,Category,Amount,Currency,Note\n")
                         appData.transactions.filter { !it.isDeleted }.forEach { t ->
                             val clean = { s: String? -> "\"${(s ?: "").replace("\"", "\"\"")}\"" }
-                            sb.append("${t.txAt},${t.txType},${clean(accMap[t.accountId]?.name)},${clean(catMap[t.categoryId]?.name)},${t.amount},${t.currencyCode},${clean(t.title)},${clean(t.note)}\n")
+                            sb.append("${t.txAt},${t.txType},${clean(accMap[t.accountId]?.name)},${clean(catMap[t.categoryId]?.name)},${t.amount},${t.currencyCode},${clean(t.note)}\n")
                         }
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/csv"
@@ -216,6 +278,9 @@ private fun DaileyRoot() {
                         db.clearAll()
                         session.clearAuth()
                         appData = AppData()
+                        authError = null
+                        authInfo = null
+                        authSuggestRegister = false
                         loggedIn = false
                     }
                 )
@@ -235,12 +300,21 @@ private fun DaileyRoot() {
                 reloadLocal()
                 runSync()
             },
+            onSaveContinue = { tx ->
+                db.upsertTransaction(tx, markDirty = true)
+                reloadLocal()
+                runSync()
+            },
             onDelete = { id ->
                 db.softDeleteTransaction(id)
                 showEntry = false
                 reloadLocal()
                 runSync()
-            }
+            },
+            onUpsertAccount = { upsertAccount(it) },
+            onDeleteAccount = { deleteAccount(it) },
+            onUpsertCategory = { upsertCategory(it) },
+            onDeleteCategory = { deleteCategory(it) }
         )
     }
 }

@@ -8,10 +8,26 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 
-data class ApiResult<T>(val ok: Boolean, val data: T? = null, val error: String? = null)
+data class ApiResult<T>(
+    val ok: Boolean,
+    val data: T? = null,
+    val error: String? = null,
+    val code: String? = null
+)
 
 class SupabaseClient(private val session: SessionStore, private val db: DaileyDb) {
-    private val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+    private val baseUrl: String = run {
+        val raw = BuildConfig.SUPABASE_URL.trim()
+        if (raw.isBlank()) ""
+        else {
+            val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+            runCatching {
+                val u = URL(normalized)
+                val port = if (u.port != -1) ":${u.port}" else ""
+                "${u.protocol}://${u.host}$port"
+            }.getOrElse { normalized.trimEnd('/') }
+        }
+    }
     private val apiKey = BuildConfig.SUPABASE_KEY
 
     private fun configured(): Boolean = baseUrl.isNotBlank() && apiKey.isNotBlank()
@@ -52,12 +68,54 @@ class SupabaseClient(private val session: SessionStore, private val db: DaileyDb
         }
     }.getOrDefault(fallback)
 
+    private fun parseErrCode(raw: String): String = runCatching {
+        JSONObject(raw).optString("error_code", "")
+    }.getOrDefault("")
+
+    private fun checkEmailExists(email: String): Boolean? = runCatching {
+        val payload = JSONObject().put("p_email", email.trim().lowercase()).toString()
+        val (code, text) = request("POST", "/rest/v1/rpc/dailey_email_exists", payload)
+        if (code !in 200..299) null
+        else when (text.trim().lowercase()) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+    }.getOrNull()
+
     fun signIn(email: String, password: String): ApiResult<Unit> {
         if (!configured()) return ApiResult(false, error = "Supabase secrets are missing.")
+        val cleanEmail = email.trim()
         return runCatching {
-            val payload = JSONObject().put("email", email.trim()).put("password", password).toString()
+            val payload = JSONObject().put("email", cleanEmail).put("password", password).toString()
             val (code, text) = request("POST", "/auth/v1/token?grant_type=password", payload)
-            if (code !in 200..299) return ApiResult(false, error = parseErr(text, "Sign in failed ($code)"))
+            if (code !in 200..299) {
+                val errCode = parseErrCode(text)
+                val msg = parseErr(text, "Sign in failed ($code)")
+                if (errCode == "email_not_confirmed") {
+                    return ApiResult(false, error = "Please verify your email first, then sign in.", code = "EMAIL_NOT_CONFIRMED")
+                }
+                if (errCode == "invalid_credentials" || msg.contains("invalid login credentials", ignoreCase = true)) {
+                    return when (checkEmailExists(cleanEmail)) {
+                        false -> ApiResult(
+                            false,
+                            error = "You are not registered yet. You don't have an account with $cleanEmail — please register below.",
+                            code = "USER_NOT_FOUND"
+                        )
+                        true -> ApiResult(
+                            false,
+                            error = "Incorrect password for this account. Please try again.",
+                            code = "WRONG_PASSWORD"
+                        )
+                        null -> ApiResult(
+                            false,
+                            error = "You don't have an account yet or the password is wrong. New user? Register below.",
+                            code = "MAYBE_NEW_USER"
+                        )
+                    }
+                }
+                return ApiResult(false, error = msg)
+            }
             val j = JSONObject(text)
             val user = j.getJSONObject("user")
             session.saveAuth(
@@ -65,7 +123,7 @@ class SupabaseClient(private val session: SessionStore, private val db: DaileyDb
                 refresh = j.optString("refresh_token", ""),
                 expiresIn = j.optLong("expires_in", 3600L),
                 uid = user.getString("id"),
-                userEmail = user.optString("email", email.trim())
+                userEmail = user.optString("email", cleanEmail)
             )
             ApiResult(true, Unit)
         }.getOrElse { ApiResult(false, error = it.message ?: "Network error") }
@@ -73,10 +131,22 @@ class SupabaseClient(private val session: SessionStore, private val db: DaileyDb
 
     fun signUp(email: String, password: String): ApiResult<String> {
         if (!configured()) return ApiResult(false, error = "Supabase secrets are missing.")
+        val cleanEmail = email.trim()
         return runCatching {
-            val payload = JSONObject().put("email", email.trim()).put("password", password).toString()
+            val payload = JSONObject().put("email", cleanEmail).put("password", password).toString()
             val (code, text) = request("POST", "/auth/v1/signup", payload)
-            if (code !in 200..299) return ApiResult(false, error = parseErr(text, "Sign up failed ($code)"))
+            if (code !in 200..299) {
+                val errCode = parseErrCode(text)
+                val msg = parseErr(text, "Sign up failed ($code)")
+                if (errCode == "user_already_exists" || msg.contains("already registered", ignoreCase = true)) {
+                    return ApiResult(
+                        false,
+                        error = "This email is already registered. Please sign in below.",
+                        code = "USER_EXISTS"
+                    )
+                }
+                return ApiResult(false, error = msg)
+            }
             val j = JSONObject(text)
             val token = j.optString("access_token", "")
             if (token.isNotBlank()) {
@@ -86,7 +156,7 @@ class SupabaseClient(private val session: SessionStore, private val db: DaileyDb
                     refresh = j.optString("refresh_token", ""),
                     expiresIn = j.optLong("expires_in", 3600L),
                     uid = user.getString("id"),
-                    userEmail = user.optString("email", email.trim())
+                    userEmail = user.optString("email", cleanEmail)
                 )
                 ApiResult(true, "SIGNED_IN")
             } else {
@@ -135,7 +205,6 @@ class SupabaseClient(private val session: SessionStore, private val db: DaileyDb
                 session.seededUserId = uid
             }
 
-            // 1. Push dirty rows in FK order
             for (c in db.dirtyCurrencies()) {
                 val j = JSONObject()
                     .put("user_id", uid)
@@ -210,7 +279,6 @@ class SupabaseClient(private val session: SessionStore, private val db: DaileyDb
                 else return ApiResult(false, error = parseErr(text, "Transaction sync error ($code)"))
             }
 
-            // 2. Pull remote latest
             pullCurrencies(tok)?.let { return ApiResult(false, error = it) }
             pullAccounts(tok)?.let { return ApiResult(false, error = it) }
             pullCategories(tok)?.let { return ApiResult(false, error = it) }

@@ -43,8 +43,7 @@ fun HistoryScreen(
                 val q = query.trim().lowercase()
                 val catName = catMap[tx.categoryId]?.name?.lowercase() ?: ""
                 val accName = accMap[tx.accountId]?.name?.lowercase() ?: ""
-                val match = (tx.title ?: "").lowercase().contains(q) ||
-                    (tx.note ?: "").lowercase().contains(q) ||
+                val match = (tx.note ?: "").lowercase().contains(q) ||
                     catName.contains(q) || accName.contains(q)
                 if (!match) return@filter false
             }
@@ -62,7 +61,7 @@ fun HistoryScreen(
             value = query,
             onValueChange = { query = it },
             leadingIcon = { Icon(Icons.Default.Search, null) },
-            placeholder = { Text("Search notes, category, account...") },
+            placeholder = { Text("Search note, category, account...") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
@@ -104,13 +103,13 @@ fun HistoryScreen(
                 }
                 items(list, key = { it.id }) { tx ->
                     val label = when (tx.txType) {
-                        "transfer" -> "Transfer: ${accMap[tx.accountId]?.name ?: ""} → ${accMap[tx.toAccountId]?.name ?: ""}"
-                        else -> catMap[tx.categoryId]?.name ?: tx.title ?: tx.txType.replaceFirstChar { it.uppercase() }
+                        "transfer" -> "${accMap[tx.accountId]?.name ?: ""} → ${accMap[tx.toAccountId]?.name ?: ""}"
+                        else -> catMap[tx.categoryId]?.name ?: tx.txType.replaceFirstChar { it.uppercase() }
                     }
                     val sub = buildString {
                         append(fmtDateTime(tx.txAt))
                         accMap[tx.accountId]?.name?.let { append(" · $it") }
-                        tx.title?.takeIf { it.isNotBlank() && it != label }?.let { append(" · $it") }
+                        tx.note?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
                     }
                     val amtColor = when (tx.txType) {
                         "income" -> MaterialTheme.colorScheme.primary

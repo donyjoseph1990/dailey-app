@@ -1,18 +1,14 @@
 package com.thornhill.dailey.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 fun evalExpression(raw: String): Double? {
@@ -62,60 +58,95 @@ fun evalExpression(raw: String): Double? {
 }
 
 @Composable
-fun CalculatorKeypad(expression: String, onExpressionChange: (String) -> Unit) {
+fun CalculatorKeypad(
+    expression: String,
+    onExpressionChange: (String) -> Unit,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    onDone: () -> Unit = {}
+) {
     val rows = listOf(
         listOf("7", "8", "9", "÷"),
         listOf("4", "5", "6", "×"),
         listOf("1", "2", "3", "-"),
         listOf(".", "0", "⌫", "+")
     )
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         rows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 row.forEach { key ->
                     val isOp = key in listOf("÷", "×", "-", "+")
-                    FilledTonalButton(
+                    Surface(
                         onClick = {
                             when (key) {
                                 "⌫" -> onExpressionChange(expression.dropLast(1))
                                 else -> onExpressionChange(expression + key)
                             }
                         },
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        colors = if (isOp) {
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer
-                            )
-                        } else ButtonDefaults.filledTonalButtonColors()
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isOp) accentColor.copy(alpha = 0.16f)
+                        else MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
-                        Text(key, fontWeight = if (isOp) FontWeight.Bold else FontWeight.Medium)
+                        Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                            Text(
+                                text = key,
+                                fontSize = if (isOp) 19.sp else 17.sp,
+                                fontWeight = if (isOp) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isOp) accentColor else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            FilledTonalButton(
+            Surface(
                 onClick = { onExpressionChange("") },
-                modifier = Modifier.weight(1f).height(42.dp)
-            ) { Text("Clear") }
-            FilledTonalButton(
+                modifier = Modifier.weight(1f).height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Text("C", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            Surface(
                 onClick = {
                     val res = evalExpression(expression)
                     if (res != null) {
                         onExpressionChange(String.format(Locale.US, "%.2f", res).trimEnd('0').trimEnd('.'))
                     }
                 },
-                modifier = Modifier.weight(1f).height(42.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                )
-            ) { Text("=", fontWeight = FontWeight.Bold) }
+                modifier = Modifier.weight(1f).height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = accentColor.copy(alpha = 0.22f)
+            ) {
+                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Text("=", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                }
+            }
+            Surface(
+                onClick = {
+                    val res = evalExpression(expression)
+                    if (res != null && expression.any { it in listOf('+', '-', '×', '÷') }) {
+                        onExpressionChange(String.format(Locale.US, "%.2f", res).trimEnd('0').trimEnd('.'))
+                    }
+                    onDone()
+                },
+                modifier = Modifier.weight(2f).height(40.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = accentColor
+            ) {
+                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Text("Done", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
         }
     }
 }
