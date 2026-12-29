@@ -1,0 +1,324 @@
+package com.thornhill.dailey.sync
+
+import com.thornhill.dailey.BuildConfig
+import com.thornhill.dailey.data.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.Instant
+
+data class ApiResult<T>(val ok: Boolean, val data: T? = null, val error: String? = null)
+
+class SupabaseClient(private val session: SessionStore, private val db: DaileyDb) {
+    private val baseUrl = BuildConfig.SUPABASE_URL.trimEnd('/')
+    private val apiKey = BuildConfig.SUPABASE_KEY
+
+    private fun configured(): Boolean = baseUrl.isNotBlank() && apiKey.isNotBlank()
+
+    private fun request(
+        method: String,
+        path: String,
+        body: String? = null,
+        token: String? = null,
+        prefer: String? = null
+    ): Pair<Int, String> {
+        val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 15000
+            readTimeout = 20000
+            setRequestProperty("apikey", apiKey)
+            setRequestProperty("Content-Type", "application/json")
+            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
+            if (!prefer.isNullOrBlank()) setRequestProperty("Prefer", prefer)
+            if (body != null) {
+                doOutput = true
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        conn.disconnect()
+        return code to text
+    }
+
+    private fun parseErr(raw: String, fallback: String): String = runCatching {
+        val j = JSONObject(raw)
+        j.optString("msg").ifBlank {
+            j.optString("error_description").ifBlank {
+                j.optString("message").ifBlank { fallback }
+            }
+        }
+    }.getOrDefault(fallback)
+
+    fun signIn(email: String, password: String): ApiResult<Unit> {
+        if (!configured()) return ApiResult(false, error = "Supabase secrets are missing.")
+        return runCatching {
+            val payload = JSONObject().put("email", email.trim()).put("password", password).toString()
+            val (code, text) = request("POST", "/auth/v1/token?grant_type=password", payload)
+            if (code !in 200..299) return ApiResult(false, error = parseErr(text, "Sign in failed ($code)"))
+            val j = JSONObject(text)
+            val user = j.getJSONObject("user")
+            session.saveAuth(
+                token = j.getString("access_token"),
+                refresh = j.optString("refresh_token", ""),
+                expiresIn = j.optLong("expires_in", 3600L),
+                uid = user.getString("id"),
+                userEmail = user.optString("email", email.trim())
+            )
+            ApiResult(true, Unit)
+        }.getOrElse { ApiResult(false, error = it.message ?: "Network error") }
+    }
+
+    fun signUp(email: String, password: String): ApiResult<String> {
+        if (!configured()) return ApiResult(false, error = "Supabase secrets are missing.")
+        return runCatching {
+            val payload = JSONObject().put("email", email.trim()).put("password", password).toString()
+            val (code, text) = request("POST", "/auth/v1/signup", payload)
+            if (code !in 200..299) return ApiResult(false, error = parseErr(text, "Sign up failed ($code)"))
+            val j = JSONObject(text)
+            val token = j.optString("access_token", "")
+            if (token.isNotBlank()) {
+                val user = j.getJSONObject("user")
+                session.saveAuth(
+                    token = token,
+                    refresh = j.optString("refresh_token", ""),
+                    expiresIn = j.optLong("expires_in", 3600L),
+                    uid = user.getString("id"),
+                    userEmail = user.optString("email", email.trim())
+                )
+                ApiResult(true, "SIGNED_IN")
+            } else {
+                ApiResult(true, "Account created. Check your email to confirm, then sign in.")
+            }
+        }.getOrElse { ApiResult(false, error = it.message ?: "Network error") }
+    }
+
+    private fun validToken(): ApiResult<String> {
+        val tok = session.accessToken
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (!tok.isNullOrBlank() && session.expiresAtSec - nowSec > 60L) {
+            return ApiResult(true, tok)
+        }
+        val ref = session.refreshToken
+        if (ref.isNullOrBlank()) return ApiResult(false, error = "Session expired. Please sign in again.")
+        val payload = JSONObject().put("refresh_token", ref).toString()
+        val (code, text) = request("POST", "/auth/v1/token?grant_type=refresh_token", payload)
+        if (code !in 200..299) return ApiResult(false, error = parseErr(text, "Session expired. Please sign in again."))
+        val j = JSONObject(text)
+        val user = j.getJSONObject("user")
+        val newTok = j.getString("access_token")
+        session.saveAuth(
+            token = newTok,
+            refresh = j.optString("refresh_token", ref),
+            expiresIn = j.optLong("expires_in", 3600L),
+            uid = user.getString("id"),
+            userEmail = user.optString("email", session.email ?: "")
+        )
+        return ApiResult(true, newTok)
+    }
+
+    fun seedAndSync(): ApiResult<String> {
+        if (!configured()) return ApiResult(false, error = "Supabase secrets missing")
+        return runCatching {
+            val tokRes = validToken()
+            if (!tokRes.ok) return ApiResult(false, error = tokRes.error)
+            val tok = tokRes.data!!
+            val uid = session.userId ?: return ApiResult(false, error = "No user id")
+
+            if (session.seededUserId != uid) {
+                val (sCode, sText) = request("POST", "/rest/v1/rpc/dailey_seed_defaults", "{}", tok)
+                if (sCode !in 200..299) {
+                    return ApiResult(false, error = parseErr(sText, "Default setup failed ($sCode)"))
+                }
+                session.seededUserId = uid
+            }
+
+            // 1. Push dirty rows in FK order
+            for (c in db.dirtyCurrencies()) {
+                val j = JSONObject()
+                    .put("user_id", uid)
+                    .put("code", c.code)
+                    .put("symbol", c.symbol)
+                    .put("rate_to_base", c.rateToBase)
+                    .put("is_base", c.isBase)
+                    .put("updated_at", c.updatedAt)
+                val (code, text) = request(
+                    "POST", "/rest/v1/dailey_currencies?on_conflict=user_id,code",
+                    j.toString(), tok, "resolution=merge-duplicates,return=minimal"
+                )
+                if (code in 200..299) db.markClean("currencies", "code", c.code)
+                else return ApiResult(false, error = parseErr(text, "Currency sync error ($code)"))
+            }
+
+            for (a in db.dirtyAccounts()) {
+                val j = JSONObject()
+                    .put("id", a.id).put("user_id", uid).put("name", a.name)
+                    .put("group_type", a.groupType).put("currency_code", a.currencyCode)
+                    .put("opening_balance", a.openingBalance)
+                    .put("card_limit", a.cardLimit ?: JSONObject.NULL)
+                    .put("settlement_day", a.settlementDay ?: JSONObject.NULL)
+                    .put("due_day", a.dueDay ?: JSONObject.NULL)
+                    .put("is_included_in_total", a.isIncludedInTotal)
+                    .put("is_deleted", a.isDeleted).put("updated_at", a.updatedAt)
+                val (code, text) = request(
+                    "POST", "/rest/v1/dailey_accounts?on_conflict=id",
+                    j.toString(), tok, "resolution=merge-duplicates,return=minimal"
+                )
+                if (code in 200..299) db.markClean("accounts", "id", a.id)
+                else return ApiResult(false, error = parseErr(text, "Account sync error ($code)"))
+            }
+
+            for (cat in db.dirtyCategories()) {
+                val j = JSONObject()
+                    .put("id", cat.id).put("user_id", uid).put("slug", cat.slug)
+                    .put("parent_id", cat.parentId ?: JSONObject.NULL)
+                    .put("type", cat.type).put("name", cat.name)
+                    .put("icon_key", cat.iconKey).put("sort_order", cat.sortOrder)
+                    .put("is_deleted", cat.isDeleted).put("updated_at", cat.updatedAt)
+                val (code, text) = request(
+                    "POST", "/rest/v1/dailey_categories?on_conflict=id",
+                    j.toString(), tok, "resolution=merge-duplicates,return=minimal"
+                )
+                if (code in 200..299) db.markClean("categories", "id", cat.id)
+                else return ApiResult(false, error = parseErr(text, "Category sync error ($code)"))
+            }
+
+            for (t in db.dirtyTransactions()) {
+                val j = JSONObject()
+                    .put("id", t.id).put("user_id", uid).put("tx_type", t.txType)
+                    .put("account_id", t.accountId)
+                    .put("to_account_id", t.toAccountId ?: JSONObject.NULL)
+                    .put("category_id", t.categoryId ?: JSONObject.NULL)
+                    .put("source_pool_id", t.sourcePoolId ?: JSONObject.NULL)
+                    .put("amount", t.amount).put("currency_code", t.currencyCode)
+                    .put("to_amount", t.toAmount ?: JSONObject.NULL)
+                    .put("to_currency_code", t.toCurrencyCode ?: JSONObject.NULL)
+                    .put("exchange_rate", t.exchangeRate)
+                    .put("title", t.title ?: JSONObject.NULL)
+                    .put("note", t.note ?: JSONObject.NULL)
+                    .put("tx_at", t.txAt)
+                    .put("receipt_uri", t.receiptUri ?: JSONObject.NULL)
+                    .put("is_bookmark", t.isBookmark)
+                    .put("is_deleted", t.isDeleted).put("updated_at", t.updatedAt)
+                val (code, text) = request(
+                    "POST", "/rest/v1/dailey_transactions?on_conflict=id",
+                    j.toString(), tok, "resolution=merge-duplicates,return=minimal"
+                )
+                if (code in 200..299) db.markClean("transactions", "id", t.id)
+                else return ApiResult(false, error = parseErr(text, "Transaction sync error ($code)"))
+            }
+
+            // 2. Pull remote latest
+            pullCurrencies(tok)?.let { return ApiResult(false, error = it) }
+            pullAccounts(tok)?.let { return ApiResult(false, error = it) }
+            pullCategories(tok)?.let { return ApiResult(false, error = it) }
+            pullTransactions(tok)?.let { return ApiResult(false, error = it) }
+
+            val stamp = fmtDateTime(Instant.now().toString())
+            session.lastSyncAt = stamp
+            ApiResult(true, stamp)
+        }.getOrElse { ApiResult(false, error = it.message ?: "Offline · saved locally") }
+    }
+
+    private fun JSONObject.strOrNull(k: String): String? =
+        if (isNull(k)) null else optString(k).takeIf { it.isNotEmpty() && it != "null" }
+
+    private fun JSONObject.dblOrNull(k: String): Double? =
+        if (isNull(k)) null else optDouble(k).takeIf { !it.isNaN() }
+
+    private fun JSONObject.intOrNull(k: String): Int? =
+        if (isNull(k)) null else optInt(k)
+
+    private fun pullCurrencies(tok: String): String? {
+        val (code, text) = request("GET", "/rest/v1/dailey_currencies?select=*&order=code.asc", token = tok)
+        if (code !in 200..299) return parseErr(text, "Failed loading currencies ($code)")
+        val arr = JSONArray(text)
+        for (i in 0 until arr.length()) {
+            val j = arr.getJSONObject(i)
+            db.upsertCurrency(CurrencyItem(
+                code = j.getString("code"),
+                symbol = j.getString("symbol"),
+                rateToBase = j.getDouble("rate_to_base"),
+                isBase = j.getBoolean("is_base"),
+                updatedAt = j.getString("updated_at")
+            ), markDirty = false)
+        }
+        return null
+    }
+
+    private fun pullAccounts(tok: String): String? {
+        val (code, text) = request("GET", "/rest/v1/dailey_accounts?select=*&order=name.asc", token = tok)
+        if (code !in 200..299) return parseErr(text, "Failed loading accounts ($code)")
+        val arr = JSONArray(text)
+        for (i in 0 until arr.length()) {
+            val j = arr.getJSONObject(i)
+            db.upsertAccount(AccountItem(
+                id = j.getString("id"),
+                name = j.getString("name"),
+                groupType = j.getString("group_type"),
+                currencyCode = j.getString("currency_code"),
+                openingBalance = j.getDouble("opening_balance"),
+                cardLimit = j.dblOrNull("card_limit"),
+                settlementDay = j.intOrNull("settlement_day"),
+                dueDay = j.intOrNull("due_day"),
+                isIncludedInTotal = j.optBoolean("is_included_in_total", true),
+                isDeleted = j.optBoolean("is_deleted", false),
+                updatedAt = j.getString("updated_at")
+            ), markDirty = false)
+        }
+        return null
+    }
+
+    private fun pullCategories(tok: String): String? {
+        val (code, text) = request("GET", "/rest/v1/dailey_categories?select=*&order=sort_order.asc,name.asc", token = tok)
+        if (code !in 200..299) return parseErr(text, "Failed loading categories ($code)")
+        val arr = JSONArray(text)
+        for (i in 0 until arr.length()) {
+            val j = arr.getJSONObject(i)
+            db.upsertCategory(CategoryItem(
+                id = j.getString("id"),
+                slug = j.getString("slug"),
+                parentId = j.strOrNull("parent_id"),
+                type = j.getString("type"),
+                name = j.getString("name"),
+                iconKey = j.optString("icon_key", "tag"),
+                sortOrder = j.optInt("sort_order", 0),
+                isDeleted = j.optBoolean("is_deleted", false),
+                updatedAt = j.getString("updated_at")
+            ), markDirty = false)
+        }
+        return null
+    }
+
+    private fun pullTransactions(tok: String): String? {
+        val (code, text) = request("GET", "/rest/v1/dailey_transactions?select=*&order=tx_at.desc", token = tok)
+        if (code !in 200..299) return parseErr(text, "Failed loading transactions ($code)")
+        val arr = JSONArray(text)
+        for (i in 0 until arr.length()) {
+            val j = arr.getJSONObject(i)
+            db.upsertTransaction(TransactionItem(
+                id = j.getString("id"),
+                txType = j.getString("tx_type"),
+                accountId = j.getString("account_id"),
+                toAccountId = j.strOrNull("to_account_id"),
+                categoryId = j.strOrNull("category_id"),
+                sourcePoolId = j.strOrNull("source_pool_id"),
+                amount = j.getDouble("amount"),
+                currencyCode = j.getString("currency_code"),
+                toAmount = j.dblOrNull("to_amount"),
+                toCurrencyCode = j.strOrNull("to_currency_code"),
+                exchangeRate = j.optDouble("exchange_rate", 1.0),
+                title = j.strOrNull("title"),
+                note = j.strOrNull("note"),
+                txAt = j.getString("tx_at"),
+                receiptUri = j.strOrNull("receipt_uri"),
+                isBookmark = j.optBoolean("is_bookmark", false),
+                isDeleted = j.optBoolean("is_deleted", false),
+                updatedAt = j.getString("updated_at")
+            ), markDirty = false)
+        }
+        return null
+    }
+}
