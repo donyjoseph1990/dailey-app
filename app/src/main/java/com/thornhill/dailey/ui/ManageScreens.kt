@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.thornhill.dailey.BuildConfig
 import com.thornhill.dailey.data.*
 import java.util.UUID
 
@@ -442,6 +443,9 @@ fun MoreScreen(
     monthStartDay: Int,
     lastSync: String,
     syncing: Boolean,
+    updateStatus: String,
+    checkingUpdate: Boolean,
+    onCheckUpdate: () -> Unit,
     onSync: () -> Unit,
     onDisplayCurrencyChange: (String) -> Unit,
     onUpdateCurrency: (CurrencyItem) -> Unit,
@@ -476,6 +480,22 @@ fun MoreScreen(
                             Text(if (syncing) "Syncing..." else "Sync Now")
                         }
                         OutlinedButton(onClick = onExportCsv) { Text("Share CSV") }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("App Updates", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Dailey v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(updateStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FilledTonalButton(onClick = onCheckUpdate, enabled = !checkingUpdate) {
+                        Text(if (checkingUpdate) "Checking..." else "Check for Updates")
                     }
                 }
             }

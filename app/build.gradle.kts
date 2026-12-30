@@ -5,6 +5,14 @@ plugins {
 
 val supabaseUrl = (System.getenv("SUPABASE_URL") ?: "").trim().trimEnd('/').replace("\"", "")
 val supabaseKey = (System.getenv("SUPABASE_PUBLISHABLE_KEY") ?: "").trim().replace("\"", "")
+val verCode = (System.getenv("DAILEY_VERSION_CODE")?.toIntOrNull() ?: 2).coerceAtLeast(1)
+val verName = System.getenv("DAILEY_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
+
+val ksPath = System.getenv("KEYSTORE_PATH") ?: ""
+val ksPass = System.getenv("KEYSTORE_PASSWORD") ?: ""
+val ksAlias = System.getenv("KEY_ALIAS") ?: ""
+val ksKeyPass = System.getenv("KEY_PASSWORD") ?: ""
+val hasKeystore = ksPath.isNotBlank() && file(ksPath).exists() && ksPass.isNotBlank() && ksAlias.isNotBlank() && ksKeyPass.isNotBlank()
 
 android {
     namespace = "com.thornhill.dailey"
@@ -14,11 +22,36 @@ android {
         applicationId = "com.thornhill.dailey"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = verCode
+        versionName = verName
 
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")
+        buildConfigField(
+            "String",
+            "UPDATE_URL",
+            "\"https://github.com/donyjoseph1990/dailey-app/releases/latest/download/update.json\""
+        )
+    }
+
+    signingConfigs {
+        if (hasKeystore) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (hasKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {

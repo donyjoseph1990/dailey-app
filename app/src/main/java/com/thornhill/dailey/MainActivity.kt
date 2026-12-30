@@ -24,7 +24,10 @@ import androidx.compose.ui.platform.LocalContext
 import com.thornhill.dailey.data.*
 import com.thornhill.dailey.sync.SessionStore
 import com.thornhill.dailey.sync.SupabaseClient
+import com.thornhill.dailey.sync.UpdateInfo
+import com.thornhill.dailey.sync.UpdateManager
 import com.thornhill.dailey.ui.*
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
@@ -59,9 +62,15 @@ private fun DaileyRoot() {
     val db = remember { DaileyDb(context) }
     val api = remember { SupabaseClient(session, db) }
     val exec = remember { Executors.newSingleThreadExecutor() }
+    val updateExec = remember { Executors.newSingleThreadExecutor() }
     val main = remember { Handler(Looper.getMainLooper()) }
 
-    DisposableEffect(Unit) { onDispose { exec.shutdown() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            exec.shutdown()
+            updateExec.shutdown()
+        }
+    }
 
     var loggedIn by remember { mutableStateOf(session.isLoggedIn()) }
     var authLoading by remember { mutableStateOf(false) }
@@ -87,6 +96,17 @@ private fun DaileyRoot() {
     var entryInitialType by remember { mutableStateOf("expense") }
     var editingTx by remember { mutableStateOf<TransactionItem?>(null) }
 
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") }
+    var dlInProgress by remember { mutableStateOf(false) }
+    var dlBytes by remember { mutableStateOf(0L) }
+    var dlTotal by remember { mutableStateOf(0L) }
+    var dlError by remember { mutableStateOf<String?>(null) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var needsInstallPerm by remember { mutableStateOf(false) }
+
     fun reloadLocal() { appData = db.loadAll() }
 
     fun runSync() {
@@ -98,6 +118,67 @@ private fun DaileyRoot() {
                 syncing = false
                 reloadLocal()
                 syncStatus = if (res.ok) "Synced · ${res.data}" else (res.error ?: "Offline")
+            }
+        }
+    }
+
+    fun checkUpdate(manual: Boolean) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        if (manual) updateStatus = "Checking for updates..."
+        updateExec.execute {
+            val res = UpdateManager.checkForUpdate()
+            main.post {
+                checkingUpdate = false
+                when {
+                    res.update != null -> {
+                        availableUpdate = res.update
+                        dlError = null
+                        downloadedApk = null
+                        needsInstallPerm = false
+                        updateStatus = "Update v${res.update.versionName} available"
+                        showUpdateDialog = true
+                    }
+                    res.upToDate -> {
+                        updateStatus = "Up to date (v${BuildConfig.VERSION_NAME})"
+                    }
+                    else -> {
+                        updateStatus = if (manual) (res.error ?: "Update check failed")
+                        else "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload(info: UpdateInfo) {
+        if (dlInProgress) return
+        dlInProgress = true
+        dlBytes = 0L
+        dlTotal = 0L
+        dlError = null
+        needsInstallPerm = false
+        updateExec.execute {
+            val res = UpdateManager.downloadApk(context, info) { done, total ->
+                main.post {
+                    dlBytes = done
+                    dlTotal = total
+                }
+            }
+            main.post {
+                dlInProgress = false
+                val file = res.file
+                if (file != null) {
+                    downloadedApk = file
+                    if (UpdateManager.canInstall(context)) {
+                        UpdateManager.installApk(context, file)
+                    } else {
+                        needsInstallPerm = true
+                        UpdateManager.openUnknownSourcesSettings(context)
+                    }
+                } else {
+                    dlError = res.error ?: "Download failed"
+                }
             }
         }
     }
@@ -124,6 +205,10 @@ private fun DaileyRoot() {
         db.upsertCategory(cat.copy(isDeleted = true, updatedAt = nowIso(), isDirty = true), markDirty = true)
         reloadLocal()
         runSync()
+    }
+
+    LaunchedEffect(Unit) {
+        checkUpdate(manual = false)
     }
 
     LaunchedEffect(loggedIn) {
@@ -194,127 +279,159 @@ private fun DaileyRoot() {
                 }
             }
         )
-        return
-    }
-
-    Scaffold(
-        floatingActionButton = {
-            FloatingActionButton(onClick = {
-                editingTx = null
-                entryInitialType = "expense"
-                showEntry = true
-            }) { Icon(Icons.Default.Add, "Add Entry") }
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Dashboard") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Menu, null) }, label = { Text("History") })
-                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Person, null) }, label = { Text("Accounts") })
-                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("More") })
+    } else {
+        Scaffold(
+            floatingActionButton = {
+                FloatingActionButton(onClick = {
+                    editingTx = null
+                    entryInitialType = "expense"
+                    showEntry = true
+                }) { Icon(Icons.Default.Add, "Add Entry") }
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Dashboard") })
+                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Menu, null) }, label = { Text("History") })
+                    NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Person, null) }, label = { Text("Accounts") })
+                    NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("More") })
+                }
+            }
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                when (tab) {
+                    0 -> DashboardScreen(
+                        data = appData,
+                        displayCurrency = displayCurrency,
+                        monthStartDay = monthStartDay,
+                        period = period,
+                        onPeriodChange = { period = it },
+                        syncStatus = syncStatus,
+                        syncing = syncing,
+                        onSyncClick = { runSync() },
+                        onAccountClick = { id -> filterAccId = id; filterCatId = null; filterPoolId = null; tab = 1 },
+                        onCategoryClick = { id -> filterCatId = id; filterAccId = null; filterPoolId = null; tab = 1 },
+                        onIncomePoolClick = { id -> filterPoolId = id; filterAccId = null; filterCatId = null; tab = 1 },
+                        onQuickAdd = { t -> editingTx = null; entryInitialType = t; showEntry = true }
+                    )
+                    1 -> HistoryScreen(
+                        data = appData,
+                        displayCurrency = displayCurrency,
+                        filterAccountId = filterAccId,
+                        filterCategoryId = filterCatId,
+                        filterPoolId = filterPoolId,
+                        onClearFilters = { filterAccId = null; filterCatId = null; filterPoolId = null },
+                        onEditTx = { tx -> editingTx = tx; entryInitialType = tx.txType; showEntry = true }
+                    )
+                    2 -> AccountsScreen(
+                        data = appData,
+                        displayCurrency = displayCurrency,
+                        onAccountClick = { id -> filterAccId = id; filterCatId = null; filterPoolId = null; tab = 1 },
+                        onUpsertAccount = { upsertAccount(it) },
+                        onDeleteAccount = { deleteAccount(it) }
+                    )
+                    3 -> MoreScreen(
+                        email = session.email ?: "",
+                        data = appData,
+                        displayCurrency = displayCurrency,
+                        monthStartDay = monthStartDay,
+                        lastSync = syncStatus,
+                        syncing = syncing,
+                        updateStatus = updateStatus,
+                        checkingUpdate = checkingUpdate,
+                        onCheckUpdate = { checkUpdate(manual = true) },
+                        onSync = { runSync() },
+                        onDisplayCurrencyChange = { code -> displayCurrency = code; session.displayCurrency = code },
+                        onUpdateCurrency = { cur -> db.upsertCurrency(cur, markDirty = true); reloadLocal(); runSync() },
+                        onMonthStartChange = { d -> monthStartDay = d; session.monthStartDay = d },
+                        onUpsertCategory = { upsertCategory(it) },
+                        onDeleteCategory = { deleteCategory(it) },
+                        onExportCsv = {
+                            val accMap = appData.accounts.associateBy { it.id }
+                            val catMap = appData.categories.associateBy { it.id }
+                            val sb = StringBuilder("Date,Type,Account,Category,Amount,Currency,Note\n")
+                            appData.transactions.filter { !it.isDeleted }.forEach { t ->
+                                val clean = { s: String? -> "\"${(s ?: "").replace("\"", "\"\"")}\"" }
+                                sb.append("${t.txAt},${t.txType},${clean(accMap[t.accountId]?.name)},${clean(catMap[t.categoryId]?.name)},${t.amount},${t.currencyCode},${clean(t.note)}\n")
+                            }
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/csv"
+                                putExtra(Intent.EXTRA_SUBJECT, "Dailey Export")
+                                putExtra(Intent.EXTRA_TEXT, sb.toString())
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share Dailey CSV"))
+                        },
+                        onSignOut = {
+                            db.clearAll()
+                            session.clearAuth()
+                            appData = AppData()
+                            authError = null
+                            authInfo = null
+                            authSuggestRegister = false
+                            loggedIn = false
+                        }
+                    )
+                }
             }
         }
-    ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            when (tab) {
-                0 -> DashboardScreen(
-                    data = appData,
-                    displayCurrency = displayCurrency,
-                    monthStartDay = monthStartDay,
-                    period = period,
-                    onPeriodChange = { period = it },
-                    syncStatus = syncStatus,
-                    syncing = syncing,
-                    onSyncClick = { runSync() },
-                    onAccountClick = { id -> filterAccId = id; filterCatId = null; filterPoolId = null; tab = 1 },
-                    onCategoryClick = { id -> filterCatId = id; filterAccId = null; filterPoolId = null; tab = 1 },
-                    onIncomePoolClick = { id -> filterPoolId = id; filterAccId = null; filterCatId = null; tab = 1 },
-                    onQuickAdd = { t -> editingTx = null; entryInitialType = t; showEntry = true }
-                )
-                1 -> HistoryScreen(
-                    data = appData,
-                    displayCurrency = displayCurrency,
-                    filterAccountId = filterAccId,
-                    filterCategoryId = filterCatId,
-                    filterPoolId = filterPoolId,
-                    onClearFilters = { filterAccId = null; filterCatId = null; filterPoolId = null },
-                    onEditTx = { tx -> editingTx = tx; entryInitialType = tx.txType; showEntry = true }
-                )
-                2 -> AccountsScreen(
-                    data = appData,
-                    displayCurrency = displayCurrency,
-                    onAccountClick = { id -> filterAccId = id; filterCatId = null; filterPoolId = null; tab = 1 },
-                    onUpsertAccount = { upsertAccount(it) },
-                    onDeleteAccount = { deleteAccount(it) }
-                )
-                3 -> MoreScreen(
-                    email = session.email ?: "",
-                    data = appData,
-                    displayCurrency = displayCurrency,
-                    monthStartDay = monthStartDay,
-                    lastSync = syncStatus,
-                    syncing = syncing,
-                    onSync = { runSync() },
-                    onDisplayCurrencyChange = { code -> displayCurrency = code; session.displayCurrency = code },
-                    onUpdateCurrency = { cur -> db.upsertCurrency(cur, markDirty = true); reloadLocal(); runSync() },
-                    onMonthStartChange = { d -> monthStartDay = d; session.monthStartDay = d },
-                    onUpsertCategory = { upsertCategory(it) },
-                    onDeleteCategory = { deleteCategory(it) },
-                    onExportCsv = {
-                        val accMap = appData.accounts.associateBy { it.id }
-                        val catMap = appData.categories.associateBy { it.id }
-                        val sb = StringBuilder("Date,Type,Account,Category,Amount,Currency,Note\n")
-                        appData.transactions.filter { !it.isDeleted }.forEach { t ->
-                            val clean = { s: String? -> "\"${(s ?: "").replace("\"", "\"\"")}\"" }
-                            sb.append("${t.txAt},${t.txType},${clean(accMap[t.accountId]?.name)},${clean(catMap[t.categoryId]?.name)},${t.amount},${t.currencyCode},${clean(t.note)}\n")
-                        }
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/csv"
-                            putExtra(Intent.EXTRA_SUBJECT, "Dailey Export")
-                            putExtra(Intent.EXTRA_TEXT, sb.toString())
-                        }
-                        context.startActivity(Intent.createChooser(send, "Share Dailey CSV"))
-                    },
-                    onSignOut = {
-                        db.clearAll()
-                        session.clearAuth()
-                        appData = AppData()
-                        authError = null
-                        authInfo = null
-                        authSuggestRegister = false
-                        loggedIn = false
+
+        if (showEntry) {
+            AddTransactionDialog(
+                data = appData,
+                editing = editingTx,
+                initialType = entryInitialType,
+                onDismiss = { showEntry = false },
+                onSave = { tx ->
+                    db.upsertTransaction(tx, markDirty = true)
+                    showEntry = false
+                    reloadLocal()
+                    runSync()
+                },
+                onSaveContinue = { tx ->
+                    db.upsertTransaction(tx, markDirty = true)
+                    reloadLocal()
+                    runSync()
+                },
+                onDelete = { id ->
+                    db.softDeleteTransaction(id)
+                    showEntry = false
+                    reloadLocal()
+                    runSync()
+                },
+                onUpsertAccount = { upsertAccount(it) },
+                onDeleteAccount = { deleteAccount(it) },
+                onUpsertCategory = { upsertCategory(it) },
+                onDeleteCategory = { deleteCategory(it) }
+            )
+        }
+    }
+
+    val pendingUpdate = availableUpdate
+    if (showUpdateDialog && pendingUpdate != null) {
+        UpdateDialog(
+            info = pendingUpdate,
+            downloading = dlInProgress,
+            downloadedBytes = dlBytes,
+            totalBytes = dlTotal,
+            downloadedFile = downloadedApk,
+            needsPermission = needsInstallPerm,
+            errorMsg = dlError,
+            onDownloadClick = { startUpdateDownload(pendingUpdate) },
+            onInstallClick = {
+                val file = downloadedApk
+                if (file != null && file.exists()) {
+                    if (UpdateManager.canInstall(context)) {
+                        needsInstallPerm = false
+                        UpdateManager.installApk(context, file)
+                    } else {
+                        needsInstallPerm = true
+                        UpdateManager.openUnknownSourcesSettings(context)
                     }
-                )
-            }
-        }
-    }
-
-    if (showEntry) {
-        AddTransactionDialog(
-            data = appData,
-            editing = editingTx,
-            initialType = entryInitialType,
-            onDismiss = { showEntry = false },
-            onSave = { tx ->
-                db.upsertTransaction(tx, markDirty = true)
-                showEntry = false
-                reloadLocal()
-                runSync()
+                } else {
+                    startUpdateDownload(pendingUpdate)
+                }
             },
-            onSaveContinue = { tx ->
-                db.upsertTransaction(tx, markDirty = true)
-                reloadLocal()
-                runSync()
-            },
-            onDelete = { id ->
-                db.softDeleteTransaction(id)
-                showEntry = false
-                reloadLocal()
-                runSync()
-            },
-            onUpsertAccount = { upsertAccount(it) },
-            onDeleteAccount = { deleteAccount(it) },
-            onUpsertCategory = { upsertCategory(it) },
-            onDeleteCategory = { deleteCategory(it) }
+            onPermissionClick = { UpdateManager.openUnknownSourcesSettings(context) },
+            onDismiss = { showUpdateDialog = false }
         )
     }
 }
