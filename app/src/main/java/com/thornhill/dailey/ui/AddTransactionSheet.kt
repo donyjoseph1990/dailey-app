@@ -410,7 +410,7 @@ fun AddTransactionDialog(
                                             }
                                         }
                                         items(shownList, key = { it.id }) { item ->
-                                            val hasKids = txType == "expense" && item.parentId == null && typeCats.any { it.parentId == item.id }
+                                            val hasKids = item.parentId == null && typeCats.any { it.parentId == item.id }
                                             val isSel = selectedCatId == item.id
                                             Surface(
                                                 onClick = {
@@ -471,7 +471,7 @@ fun AddTransactionDialog(
         )
     }
     if (showCatEditor) {
-        CategoryEditorDialog(
+        CategoryEditorDialogV2(
             existing = editingCat, initialType = txType.takeIf { it == "income" || it == "expense" } ?: "expense",
             initialParentId = browseParentId, allCategories = data.categories,
             onDismiss = { showCatEditor = false; editingCat = null },
