@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -70,11 +71,11 @@ fun CalculatorKeypad(
         listOf("1", "2", "3", "-"),
         listOf(".", "0", "⌫", "+")
     )
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         rows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 row.forEach { key ->
                     val isOp = key in listOf("÷", "×", "-", "+")
@@ -85,15 +86,15 @@ fun CalculatorKeypad(
                                 else -> onExpressionChange(expression + key)
                             }
                         },
-                        modifier = Modifier.weight(1f).height(42.dp),
+                        modifier = Modifier.weight(1f).height(38.dp),
                         shape = RoundedCornerShape(8.dp),
                         color = if (isOp) accentColor.copy(alpha = 0.16f)
                         else MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
-                        Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = key,
-                                fontSize = if (isOp) 19.sp else 17.sp,
+                                fontSize = if (isOp) 18.sp else 16.sp,
                                 fontWeight = if (isOp) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isOp) accentColor else MaterialTheme.colorScheme.onSurface
                             )
@@ -104,15 +105,15 @@ fun CalculatorKeypad(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Surface(
                 onClick = { onExpressionChange("") },
-                modifier = Modifier.weight(1f).height(40.dp),
+                modifier = Modifier.weight(1f).height(36.dp),
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
-                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                Box(contentAlignment = Alignment.Center) {
                     Text("C", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -120,30 +121,30 @@ fun CalculatorKeypad(
                 onClick = {
                     val res = evalExpression(expression)
                     if (res != null) {
-                        onExpressionChange(String.format(Locale.US, "%.2f", res).trimEnd('0').trimEnd('.'))
+                        onExpressionChange(String.format(Locale.US, "%.4f", res).trimEnd('0').trimEnd('.').ifEmpty { "0" })
                     }
                 },
-                modifier = Modifier.weight(1f).height(40.dp),
+                modifier = Modifier.weight(1f).height(36.dp),
                 shape = RoundedCornerShape(8.dp),
                 color = accentColor.copy(alpha = 0.22f)
             ) {
-                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
-                    Text("=", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                Box(contentAlignment = Alignment.Center) {
+                    Text("=", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = accentColor)
                 }
             }
             Surface(
                 onClick = {
                     val res = evalExpression(expression)
                     if (res != null && expression.any { it in listOf('+', '-', '×', '÷') }) {
-                        onExpressionChange(String.format(Locale.US, "%.2f", res).trimEnd('0').trimEnd('.'))
+                        onExpressionChange(String.format(Locale.US, "%.4f", res).trimEnd('0').trimEnd('.').ifEmpty { "0" })
                     }
                     onDone()
                 },
-                modifier = Modifier.weight(2f).height(40.dp),
+                modifier = Modifier.weight(2f).height(36.dp),
                 shape = RoundedCornerShape(8.dp),
                 color = accentColor
             ) {
-                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                Box(contentAlignment = Alignment.Center) {
                     Text("Done", fontWeight = FontWeight.Bold, color = Color.White)
                 }
             }
