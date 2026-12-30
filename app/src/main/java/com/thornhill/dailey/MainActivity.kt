@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -280,6 +281,13 @@ private fun DaileyRoot() {
             }
         )
     } else {
+        BackHandler(enabled = !showEntry && !showUpdateDialog && tab != 0) {
+            filterAccId = null
+            filterCatId = null
+            filterPoolId = null
+            tab = 0
+        }
+
         Scaffold(
             floatingActionButton = {
                 FloatingActionButton(onClick = {
@@ -320,7 +328,12 @@ private fun DaileyRoot() {
                         filterCategoryId = filterCatId,
                         filterPoolId = filterPoolId,
                         onClearFilters = { filterAccId = null; filterCatId = null; filterPoolId = null },
-                        onEditTx = { tx -> editingTx = tx; entryInitialType = tx.txType; showEntry = true }
+                        onEditTx = { tx -> editingTx = tx; entryInitialType = tx.txType; showEntry = true },
+                        onDeleteTransactions = { ids ->
+                            ids.forEach { db.softDeleteTransaction(it) }
+                            reloadLocal()
+                            runSync()
+                        }
                     )
                     2 -> AccountsScreen(
                         data = appData,
