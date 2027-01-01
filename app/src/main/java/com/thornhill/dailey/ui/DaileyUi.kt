@@ -76,12 +76,7 @@ fun txTypeColor(txType: String, p: DaileyPalette): Color = when (txType.lowercas
     else -> p.blue
 }
 
-fun currencyLabel(code: String): String = when (code.uppercase(Locale.US)) {
-    "SAR" -> "Saudi Balance (SAR)"
-    "INR" -> "India Balance (INR)"
-    "USD" -> "US Balance (USD)"
-    else -> "$code Balance"
-}
+fun currencyLabel(code: String): String = countryBalanceLabel(code)
 
 fun orderCurrencies(codes: Collection<String>, primary: String): List<String> =
     codes.distinct().sortedWith(compareBy<String>({ it != primary }, { it != "SAR" }, { it != "INR" }, { it }))

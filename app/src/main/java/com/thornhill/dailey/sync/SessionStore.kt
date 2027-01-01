@@ -41,6 +41,22 @@ class SessionStore(context: Context) {
         get() = sp.getString("seeded_user_id", null)
         set(v) = sp.edit().putString("seeded_user_id", v).apply()
 
+    var accountMode: String
+        get() = sp.getString("account_mode", "multi") ?: "multi"
+        set(v) = sp.edit().putString("account_mode", v).apply()
+
+    var primaryCurrency: String
+        get() = sp.getString("primary_currency", "SAR") ?: "SAR"
+        set(v) = sp.edit().putString("primary_currency", v).apply()
+
+    var secondaryCurrency: String?
+        get() = sp.getString("secondary_currency", null)
+        set(v) = sp.edit().putString("secondary_currency", v).apply()
+
+    var setupDoneUserId: String?
+        get() = sp.getString("setup_done_user_id", null)
+        set(v) = sp.edit().putString("setup_done_user_id", v).apply()
+
     fun isLoggedIn(): Boolean = !accessToken.isNullOrBlank() && !userId.isNullOrBlank()
 
     fun saveAuth(token: String, refresh: String, expiresIn: Long, uid: String, userEmail: String) {
@@ -61,6 +77,10 @@ class SessionStore(context: Context) {
             .remove("user_id")
             .remove("email")
             .remove("seeded_user_id")
+            .remove("setup_done_user_id")
+            .remove("secondary_currency")
+            .remove("account_mode")
+            .remove("primary_currency")
             .putString("last_sync_at", "Not synced yet")
             .apply()
     }

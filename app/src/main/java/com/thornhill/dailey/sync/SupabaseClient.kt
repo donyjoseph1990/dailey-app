@@ -389,4 +389,123 @@ class SupabaseClient(private val session: SessionStore, private val db: DaileyDb
         }
         return null
     }
+
+    fun checkAccountSetupState(): ApiResult<Boolean> {
+        if (!configured()) return ApiResult(ok = false, error = "Supabase secrets missing")
+        return runCatching {
+            val tokRes = validToken()
+            if (!tokRes.ok) return ApiResult(ok = false, error = tokRes.error)
+            val tok = tokRes.data!!
+            val uid = session.userId ?: return ApiResult(ok = false, error = "No user id")
+            val (code, text) = request(
+                "GET",
+                "/rest/v1/dailey_accounts?select=id,currency_code&is_deleted=eq.false",
+                token = tok
+            )
+            if (code !in 200..299) return ApiResult(ok = false, error = parseErr(text, "Setup check failed ($code)"))
+            val arr = JSONArray(text)
+            if (arr.length() == 0) return ApiResult(ok = true, data = false)
+            val curs = linkedSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val cc = arr.getJSONObject(i).optString("currency_code", "").trim()
+                if (cc.isNotEmpty()) curs.add(cc)
+            }
+            val list = curs.toList()
+            if (list.size == 1) {
+                session.accountMode = "single"
+                session.primaryCurrency = list[0]
+                session.secondaryCurrency = null
+                session.displayCurrency = list[0]
+            } else if (list.size >= 2) {
+                session.accountMode = "multi"
+                val prim = if (session.displayCurrency in list) session.displayCurrency else list[0]
+                session.primaryCurrency = prim
+                session.secondaryCurrency = list.firstOrNull { it != prim }
+                session.displayCurrency = prim
+            }
+            session.seededUserId = uid
+            session.setupDoneUserId = uid
+            ApiResult(ok = true, data = true)
+        }.getOrElse { ApiResult(ok = false, error = it.message ?: "Offline · unable to verify setup") }
+    }
+
+    fun applyAccountSetup(
+        mode: String,
+        primaryCurrency: String,
+        secondaryCurrency: String?,
+        currencies: List<CurrencyItem>,
+        newAccounts: List<AccountItem>,
+        removeCurrencyCodes: List<String>,
+        removeAccountIds: List<String>
+    ): ApiResult<String> {
+        if (!configured()) return ApiResult(ok = false, error = "Supabase secrets missing")
+        return runCatching {
+            val tokRes = validToken()
+            if (!tokRes.ok) return ApiResult(ok = false, error = tokRes.error)
+            val tok = tokRes.data!!
+            val uid = session.userId ?: return ApiResult(ok = false, error = "No user id")
+
+            // 1. Create chosen accounts FIRST so dailey_seed_defaults skips default SAR/INR accounts
+            for (a in newAccounts) {
+                val j = JSONObject()
+                    .put("id", a.id).put("user_id", uid).put("name", a.name)
+                    .put("group_type", a.groupType).put("currency_code", a.currencyCode)
+                    .put("opening_balance", a.openingBalance)
+                    .put("card_limit", a.cardLimit ?: JSONObject.NULL)
+                    .put("settlement_day", a.settlementDay ?: JSONObject.NULL)
+                    .put("due_day", a.dueDay ?: JSONObject.NULL)
+                    .put("is_included_in_total", a.isIncludedInTotal)
+                    .put("is_deleted", false).put("updated_at", a.updatedAt)
+                val (code, text) = request(
+                    "POST", "/rest/v1/dailey_accounts?on_conflict=id",
+                    j.toString(), tok, "resolution=merge-duplicates,return=minimal"
+                )
+                if (code !in 200..299) return ApiResult(ok = false, error = parseErr(text, "Account setup error ($code)"))
+                db.upsertAccount(a.copy(isDirty = false), markDirty = false)
+            }
+
+            // 2. Soft-delete unused empty accounts if switching mode
+            for (aid in removeAccountIds) {
+                val body = JSONObject().put("is_deleted", true).put("updated_at", nowIso()).toString()
+                request("PATCH", "/rest/v1/dailey_accounts?id=eq.$aid&user_id=eq.$uid", body, tok, "return=minimal")
+                db.loadAll().accounts.firstOrNull { it.id == aid }?.let {
+                    db.upsertAccount(it.copy(isDeleted = true, updatedAt = nowIso(), isDirty = false), markDirty = false)
+                }
+            }
+
+            // 3. Seed ALL categories, subcategories & income sources
+            val (sCode, sText) = request("POST", "/rest/v1/rpc/dailey_seed_defaults", "{}", tok)
+            if (sCode !in 200..299) return ApiResult(ok = false, error = parseErr(sText, "Category setup error ($sCode)"))
+
+            // 4. Remove unwanted default currencies (e.g., SAR/USD in Single India mode)
+            for (cc in removeCurrencyCodes) {
+                if (cc.isNotEmpty() && cc.all { it.isLetter() }) {
+                    request("DELETE", "/rest/v1/dailey_currencies?user_id=eq.$uid&code=eq.$cc", token = tok)
+                    db.deleteCurrencyLocal(cc)
+                }
+            }
+
+            // 5. Upsert chosen currencies with exact base & rate
+            for (c in currencies) {
+                val j = JSONObject()
+                    .put("user_id", uid).put("code", c.code).put("symbol", c.symbol)
+                    .put("rate_to_base", c.rateToBase).put("is_base", c.isBase)
+                    .put("updated_at", c.updatedAt)
+                val (code, text) = request(
+                    "POST", "/rest/v1/dailey_currencies?on_conflict=user_id,code",
+                    j.toString(), tok, "resolution=merge-duplicates,return=minimal"
+                )
+                if (code !in 200..299) return ApiResult(ok = false, error = parseErr(text, "Currency setup error ($code)"))
+                db.upsertCurrency(c.copy(isDirty = false), markDirty = false)
+            }
+
+            session.accountMode = mode
+            session.primaryCurrency = primaryCurrency
+            session.secondaryCurrency = secondaryCurrency
+            session.displayCurrency = primaryCurrency
+            session.seededUserId = uid
+            session.setupDoneUserId = uid
+            seedAndSync()
+        }.getOrElse { ApiResult(ok = false, error = it.message ?: "Setup failed · check connection") }
+    }
 }

@@ -291,4 +291,9 @@ class DaileyDb(context: Context) : SQLiteOpenHelper(context, "dailey_local.db", 
         }
         return out
     }
+
+    @Synchronized
+    fun deleteCurrencyLocal(code: String) {
+        writableDatabase.delete("currencies", "code=?", arrayOf(code))
+    }
 }

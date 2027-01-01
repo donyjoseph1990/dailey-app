@@ -396,6 +396,7 @@ fun MoreScreen(
     onUpsertCategory: (CategoryItem) -> Unit,
     onDeleteCategory: (CategoryItem) -> Unit,
     onExportCsv: () -> Unit,
+    onOpenSetup: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var editingCurrency by remember { mutableStateOf<CurrencyItem?>(null) }
@@ -497,6 +498,31 @@ fun MoreScreen(
         }
 
         item {
+            val activeCurs = data.accounts.filter { !it.isDeleted }.map { it.currencyCode }.distinct()
+            val setupSummary = if (activeCurs.size <= 1) {
+                val c = activeCurs.firstOrNull()?.let { countryByCurrency(it) }
+                if (c != null) "Single Country · ${c.name} (${c.currencyCode})" else "Single Country"
+            } else {
+                val names = activeCurs.joinToString(" + ") { code -> countryByCurrency(code)?.let { "${it.shortName} ($code)" } ?: code }
+                "Multi-Country · $names"
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Country & Account Mode", fontWeight = FontWeight.SemiBold)
+                    Text(setupSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FilledTonalButton(onClick = onOpenSetup) {
+                        Text(if (activeCurs.size <= 1) "Add 2nd Country / Change" else "Manage Country Setup")
+                    }
+                }
+            }
+        }
+        if (data.currencies.size > 1) {
+            item {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -522,6 +548,7 @@ fun MoreScreen(
                     }
                 }
             }
+        }
         }
 
         item {

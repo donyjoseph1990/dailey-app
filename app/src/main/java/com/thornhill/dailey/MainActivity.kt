@@ -38,6 +38,8 @@ import com.thornhill.dailey.ui.*
 import java.io.File
 import java.util.concurrent.Executors
 
+private enum class SetupGate { CHECKING, NEEDS_SETUP, READY }
+
 class MainActivity : ComponentActivity() {
     private var resumeTick by mutableStateOf(0)
     private var openRecurringTick by mutableStateOf(0)
@@ -45,25 +47,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (intent?.getBooleanExtra(RecurringEngine.EXTRA_OPEN_RECURRING, false) == true) {
-            openRecurringTick++
-        }
-        setContent {
-            DaileyTheme { DaileyRoot(resumeTick = resumeTick, openRecurringTick = openRecurringTick) }
-        }
+        if (intent?.getBooleanExtra(RecurringEngine.EXTRA_OPEN_RECURRING, false) == true) openRecurringTick++
+        setContent { DaileyTheme { DaileyRoot(resumeTick = resumeTick, openRecurringTick = openRecurringTick) } }
     }
-
-    override fun onResume() {
-        super.onResume()
-        resumeTick++
-    }
-
+    override fun onResume() { super.onResume(); resumeTick++ }
     override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent.getBooleanExtra(RecurringEngine.EXTRA_OPEN_RECURRING, false)) {
-            openRecurringTick++
-        }
+        super.onNewIntent(intent); setIntent(intent)
+        if (intent.getBooleanExtra(RecurringEngine.EXTRA_OPEN_RECURRING, false)) openRecurringTick++
     }
 }
 
@@ -91,10 +81,15 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     val updateExec = remember { Executors.newSingleThreadExecutor() }
     val main = remember { Handler(Looper.getMainLooper()) }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
     DisposableEffect(Unit) { onDispose { exec.shutdown(); updateExec.shutdown() } }
 
     var loggedIn by remember { mutableStateOf(session.isLoggedIn()) }
+    var setupGate by remember { mutableStateOf(SetupGate.CHECKING) }
+    var setupCheckError by remember { mutableStateOf<String?>(null) }
+    var setupSaving by remember { mutableStateOf(false) }
+    var setupSaveError by remember { mutableStateOf<String?>(null) }
+    var showSetupSheet by remember { mutableStateOf(false) }
+
     var authLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var authInfo by remember { mutableStateOf<String?>(null) }
@@ -112,6 +107,7 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     var monthStartDay by remember { mutableStateOf(session.monthStartDay) }
     var syncStatus by remember { mutableStateOf(session.lastSyncAt) }
     var syncing by remember { mutableStateOf(false) }
+
     var filterAccId by remember { mutableStateOf<String?>(null) }
     var filterCatId by remember { mutableStateOf<String?>(null) }
     var filterPoolId by remember { mutableStateOf<String?>(null) }
@@ -130,10 +126,7 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     var downloadedApk by remember { mutableStateOf<File?>(null) }
     var needsInstallPerm by remember { mutableStateOf(false) }
 
-    fun reloadLocal() {
-        appData = db.loadAll()
-        recurringRules = recurringDb.loadAll()
-    }
+    fun reloadLocal() { appData = db.loadAll(); recurringRules = recurringDb.loadAll() }
 
     fun runSync() {
         if (syncing || !session.isLoggedIn()) return
@@ -141,17 +134,48 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
         exec.execute {
             val res = api.seedAndSync()
             main.post {
-                syncing = false
-                reloadLocal()
+                syncing = false; reloadLocal()
                 syncStatus = if (res.ok) "Synced · ${res.data}" else (res.error ?: "Offline")
+            }
+        }
+    }
+
+    fun runSetupCheck() {
+        setupCheckError = null; setupGate = SetupGate.CHECKING
+        exec.execute {
+            val res = api.checkAccountSetupState()
+            main.post {
+                if (res.ok) {
+                    displayCurrency = session.displayCurrency
+                    setupGate = if (res.data == true) SetupGate.READY else SetupGate.NEEDS_SETUP
+                } else setupCheckError = res.error ?: "Unable to check account setup"
+            }
+        }
+    }
+
+    fun applySetup(payload: AccountSetupPayload) {
+        if (setupSaving) return
+        setupSaving = true; setupSaveError = null
+        exec.execute {
+            val res = api.applyAccountSetup(
+                mode = payload.mode, primaryCurrency = payload.primaryCurrency,
+                secondaryCurrency = payload.secondaryCurrency, currencies = payload.currenciesToUpsert,
+                newAccounts = payload.newAccounts, removeCurrencyCodes = payload.removeCurrencyCodes,
+                removeAccountIds = payload.removeAccountIds
+            )
+            main.post {
+                setupSaving = false
+                if (res.ok) {
+                    displayCurrency = session.displayCurrency; reloadLocal()
+                    syncStatus = "Synced · ${res.data}"; showSetupSheet = false; setupGate = SetupGate.READY
+                } else setupSaveError = res.error ?: "Setup failed. Please retry."
             }
         }
     }
 
     fun checkUpdate(manual: Boolean) {
         if (checkingUpdate) return
-        checkingUpdate = true
-        if (manual) updateStatus = "Checking for updates..."
+        checkingUpdate = true; if (manual) updateStatus = "Checking for updates..."
         updateExec.execute {
             val res = UpdateManager.checkForUpdate()
             main.post {
@@ -167,16 +191,14 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
             }
         }
     }
+
     fun startUpdateDownload(info: UpdateInfo) {
         if (dlInProgress) return
         dlInProgress = true; dlBytes = 0L; dlTotal = 0L; dlError = null; needsInstallPerm = false
         updateExec.execute {
-            val res = UpdateManager.downloadApk(context, info) { done, total ->
-                main.post { dlBytes = done; dlTotal = total }
-            }
+            val res = UpdateManager.downloadApk(context, info) { done, total -> main.post { dlBytes = done; dlTotal = total } }
             main.post {
-                dlInProgress = false
-                val file = res.file
+                dlInProgress = false; val file = res.file
                 if (file != null) {
                     downloadedApk = file
                     if (UpdateManager.canInstall(context)) UpdateManager.installApk(context, file)
@@ -192,28 +214,45 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     fun deleteCategory(cat: CategoryItem) { db.upsertCategory(cat.copy(isDeleted = true, updatedAt = nowIso(), isDirty = true), markDirty = true); reloadLocal(); runSync() }
 
     LaunchedEffect(Unit) { checkUpdate(manual = false) }
-    LaunchedEffect(resumeTick) { if (loggedIn) reloadLocal() }
-    LaunchedEffect(openRecurringTick) { if (openRecurringTick > 0 && loggedIn) { dismissedIds = emptySet(); reloadLocal() } }
+    LaunchedEffect(resumeTick) { if (loggedIn && setupGate == SetupGate.READY) reloadLocal() }
+    LaunchedEffect(openRecurringTick) { if (openRecurringTick > 0 && loggedIn && setupGate == SetupGate.READY) { dismissedIds = emptySet(); reloadLocal() } }
     LaunchedEffect(loggedIn) {
         if (loggedIn) {
-            reloadLocal()
-            RecurringEngine.createChannel(context)
+            val uid = session.userId
+            val localAccounts = db.loadAll().accounts.filter { !it.isDeleted }
+            when {
+                uid != null && session.setupDoneUserId == uid -> { displayCurrency = session.displayCurrency; setupGate = SetupGate.READY }
+                uid != null && localAccounts.isNotEmpty() -> {
+                    val curs = localAccounts.map { it.currencyCode }.distinct()
+                    if (curs.size == 1) { session.accountMode = "single"; session.primaryCurrency = curs[0]; session.secondaryCurrency = null; session.displayCurrency = curs[0] }
+                    else { session.accountMode = "multi"; val pCur = if (session.displayCurrency in curs) session.displayCurrency else curs[0]; session.primaryCurrency = pCur; session.secondaryCurrency = curs.firstOrNull { it != pCur } }
+                    session.seededUserId = uid; session.setupDoneUserId = uid; displayCurrency = session.displayCurrency; setupGate = SetupGate.READY
+                }
+                else -> runSetupCheck()
+            }
+        }
+    }
+    LaunchedEffect(loggedIn, setupGate) {
+        if (loggedIn && setupGate == SetupGate.READY) {
+            reloadLocal(); RecurringEngine.createChannel(context)
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            RecurringEngine.scheduleNextCheck(context)
-            RecurringEngine.checkAndNotifyDueRules(context)
-            runSync()
+            RecurringEngine.scheduleNextCheck(context); RecurringEngine.checkAndNotifyDueRules(context); runSync()
         }
     }
 
     val dueRulesNow = remember(recurringRules, appData) {
-        recurringRules.mapNotNull { r ->
-            val (state, sal) = evaluateRuleStatus(r, appData)
-            if (state == RuleState.DUE) r to sal else null
-        }
+        recurringRules.mapNotNull { r -> val (st, sal) = evaluateRuleStatus(r, appData); if (st == RuleState.DUE) r to sal else null }
     }
     val promptPair = dueRulesNow.firstOrNull { !dismissedIds.contains(it.first.id) }
+
+    fun doSignOut() {
+        db.clearAll(); recurringDb.clearAll(); session.clearAuth()
+        appData = AppData(); recurringRules = emptyList(); showSetupSheet = false
+        setupSaveError = null; setupCheckError = null; setupGate = SetupGate.CHECKING
+        authError = null; authInfo = null; authSuggestRegister = false; tab = 0; loggedIn = false
+    }
 
     if (!loggedIn) {
         AuthScreen(
@@ -249,8 +288,16 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                 }
             }
         )
+    } else if (setupGate == SetupGate.CHECKING) {
+        SetupCheckLoadingScreen(errorMsg = setupCheckError, onRetry = { runSetupCheck() }, onSignOut = { doSignOut() })
+    } else if (setupGate == SetupGate.NEEDS_SETUP) {
+        AccountSetupScreen(
+            existingData = appData, isChangingExisting = false, initialMode = "multi",
+            initialPrimaryCurrency = "SAR", initialSecondaryCurrency = "INR",
+            saving = setupSaving, errorMsg = setupSaveError, onComplete = { applySetup(it) }
+        )
     } else {
-        BackHandler(enabled = !showEntry && !showUpdateDialog && !showRecurring && promptPair == null && tab != 0) {
+        BackHandler(enabled = !showEntry && !showUpdateDialog && !showRecurring && !showSetupSheet && promptPair == null && tab != 0) {
             filterAccId = null; filterCatId = null; filterPoolId = null; tab = 0
         }
         Scaffold(
@@ -264,9 +311,7 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                             }
                         }
                     }
-                    FloatingActionButton(onClick = { editingTx = null; entryInitialType = "expense"; showEntry = true }) {
-                        Icon(Icons.Default.Add, "Add Entry")
-                    }
+                    FloatingActionButton(onClick = { editingTx = null; entryInitialType = "expense"; showEntry = true }) { Icon(Icons.Default.Add, "Add Entry") }
                 }
             },
             bottomBar = {
@@ -278,7 +323,7 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                 }
             }
         ) { innerPadding ->
-            Box(modifier = Modifier.padding(innerPadding)) {
+            Box(Modifier.padding(innerPadding)) {
                 when (tab) {
                     0 -> DashboardScreen(
                         data = appData, displayCurrency = displayCurrency, monthStartDay = monthStartDay,
@@ -290,8 +335,8 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                         onQuickAdd = { t -> editingTx = null; entryInitialType = t; showEntry = true }
                     )
                     1 -> HistoryScreen(
-                        data = appData, displayCurrency = displayCurrency,
-                        filterAccountId = filterAccId, filterCategoryId = filterCatId, filterPoolId = filterPoolId,
+                        data = appData, displayCurrency = displayCurrency, filterAccountId = filterAccId,
+                        filterCategoryId = filterCatId, filterPoolId = filterPoolId,
                         onClearFilters = { filterAccId = null; filterCatId = null; filterPoolId = null },
                         onEditTx = { tx -> editingTx = tx; entryInitialType = tx.txType; showEntry = true },
                         onDeleteTransactions = { ids -> ids.forEach { db.softDeleteTransaction(it) }; reloadLocal(); runSync() }
@@ -322,10 +367,8 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                                 type = "text/csv"; putExtra(Intent.EXTRA_SUBJECT, "Dailey Export"); putExtra(Intent.EXTRA_TEXT, sb.toString())
                             }, "Share Dailey CSV"))
                         },
-                        onSignOut = {
-                            db.clearAll(); recurringDb.clearAll(); session.clearAuth(); appData = AppData(); recurringRules = emptyList()
-                            authError = null; authInfo = null; authSuggestRegister = false; loggedIn = false
-                        }
+                        onOpenSetup = { setupSaveError = null; showSetupSheet = true },
+                        onSignOut = { doSignOut() }
                     )
                 }
             }
@@ -348,7 +391,15 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                 onMarkPaid = { r -> RecurringEngine.markRulePaid(context, r.id, showConfirmationNotif = false); reloadLocal(); runSync() }
             )
         }
-        if (promptPair != null && !showEntry && !showRecurring && !showUpdateDialog) {
+        if (showSetupSheet) {
+            AccountSetupDialog(
+                existingData = appData, initialMode = session.accountMode,
+                initialPrimaryCurrency = session.primaryCurrency, initialSecondaryCurrency = session.secondaryCurrency,
+                saving = setupSaving, errorMsg = setupSaveError, onComplete = { applySetup(it) },
+                onDismiss = { showSetupSheet = false; setupSaveError = null }
+            )
+        }
+        if (promptPair != null && !showEntry && !showRecurring && !showSetupSheet && !showUpdateDialog) {
             DueBillPromptDialog(
                 rule = promptPair.first, salaryPool = promptPair.second, currencies = appData.currencies,
                 onYesPaid = { RecurringEngine.markRulePaid(context, promptPair.first.id, showConfirmationNotif = false); reloadLocal(); runSync() },

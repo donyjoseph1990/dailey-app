@@ -153,7 +153,7 @@ fun DashboardScreen(
             DaileyAccentCard(accent = p.blue, highlighted = true) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("BALANCES", fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = p.blue)
+                        Text(if (currencyCodes.size <= 1) "BALANCE" else "BALANCES", fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = p.blue)
                         DaileyBadge("${period.label.uppercase()}", p.blue)
                     }
                     currencyCodes.forEachIndexed { idx, code ->
@@ -345,7 +345,7 @@ fun DashboardScreen(
 
         item {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("ACCOUNTS", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (activeAccounts.size == 1) "ACCOUNT" else "ACCOUNTS", fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 DaileyBadge("${activeAccounts.size} active", p.blue)
             }
         }
