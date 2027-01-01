@@ -26,10 +26,11 @@ data class RecurringRule(
     val lastNotifiedDate: String? = null,
     val isActive: Boolean = true,
     val isDeleted: Boolean = false,
-    val updatedAt: String = nowIso()
+    val updatedAt: String = nowIso(),
+    val endDate: String? = null
 )
 
-enum class RuleState { PAUSED, PAID, UPCOMING, WAITING_SALARY, DUE }
+enum class RuleState { PAUSED, PAID, UPCOMING, WAITING_SALARY, DUE, COMPLETED }
 
 private val dueFmt = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.US)
 
@@ -39,7 +40,34 @@ fun computeStartPeriod(dueDay: Int, today: LocalDate = LocalDate.now()): String 
     return if (eff >= today.dayOfMonth) ym.toString() else ym.plusMonths(1).toString()
 }
 
-fun nextDueDateLabel(rule: RecurringRule, today: LocalDate = LocalDate.now()): String {
+fun parseEndDate(raw: String?): LocalDate? =
+    raw?.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+fun fmtEndDate(raw: String?): String? = parseEndDate(raw)?.format(dueFmt)
+
+fun isRuleCompleted(rule: RecurringRule, today: LocalDate = LocalDate.now()): Boolean {
+    val endLd = parseEndDate(rule.endDate) ?: return false
+    val endYm = YearMonth.from(endLd)
+    val lastPaidYm = rule.lastPaidPeriod?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+    if (lastPaidYm != null && !lastPaidYm.isBefore(endYm)) return true
+    return YearMonth.from(today).isAfter(endYm)
+}
+
+fun remainingPaymentsCount(rule: RecurringRule, today: LocalDate = LocalDate.now()): Int? {
+    val endYm = parseEndDate(rule.endDate)?.let { YearMonth.from(it) } ?: return null
+    val ym = YearMonth.from(today)
+    val startYm = runCatching { YearMonth.parse(rule.startPeriod) }.getOrElse { ym }
+    val nextYm = when {
+        rule.lastPaidPeriod == ym.toString() -> ym.plusMonths(1)
+        ym.isBefore(startYm) -> startYm
+        else -> ym
+    }
+    if (nextYm.isAfter(endYm)) return 0
+    return ((endYm.year - nextYm.year) * 12 + (endYm.monthValue - nextYm.monthValue) + 1).coerceAtLeast(0)
+}
+
+fun nextDueDateOrNull(rule: RecurringRule, today: LocalDate = LocalDate.now()): String? {
+    if (isRuleCompleted(rule, today)) return null
     val ym = YearMonth.from(today)
     val startYm = runCatching { YearMonth.parse(rule.startPeriod) }.getOrElse { ym }
     val targetYm = when {
@@ -47,14 +75,15 @@ fun nextDueDateLabel(rule: RecurringRule, today: LocalDate = LocalDate.now()): S
         ym.isBefore(startYm) -> startYm
         else -> ym
     }
+    val endYm = parseEndDate(rule.endDate)?.let { YearMonth.from(it) }
+    if (endYm != null && targetYm.isAfter(endYm)) return null
     return targetYm.atDay(rule.dueDay.coerceIn(1, targetYm.lengthOfMonth())).format(dueFmt)
 }
 
-fun findQualifyingSalary(
-    rule: RecurringRule,
-    data: AppData,
-    today: LocalDate = LocalDate.now()
-): TransactionItem? {
+fun nextDueDateLabel(rule: RecurringRule, today: LocalDate = LocalDate.now()): String =
+    nextDueDateOrNull(rule, today) ?: "Completed"
+
+fun findQualifyingSalary(rule: RecurringRule, data: AppData, today: LocalDate = LocalDate.now()): TransactionItem? {
     val prevYm = YearMonth.from(today).minusMonths(1)
     val prevDue = prevYm.atDay(rule.dueDay.coerceIn(1, prevYm.lengthOfMonth()))
     val catMap = data.categories.associateBy { it.id }
@@ -72,12 +101,9 @@ fun findQualifyingSalary(
     return candidates.firstOrNull { it.currencyCode == rule.currencyCode } ?: candidates.firstOrNull()
 }
 
-fun evaluateRuleStatus(
-    rule: RecurringRule,
-    data: AppData,
-    today: LocalDate = LocalDate.now()
-): Pair<RuleState, TransactionItem?> {
+fun evaluateRuleStatus(rule: RecurringRule, data: AppData, today: LocalDate = LocalDate.now()): Pair<RuleState, TransactionItem?> {
     if (!rule.isActive) return RuleState.PAUSED to null
+    if (isRuleCompleted(rule, today)) return RuleState.COMPLETED to null
     val ym = YearMonth.from(today)
     if (rule.lastPaidPeriod == ym.toString()) return RuleState.PAID to null
     val startYm = runCatching { YearMonth.parse(rule.startPeriod) }.getOrElse { ym }
@@ -88,30 +114,25 @@ fun evaluateRuleStatus(
     else RuleState.DUE to salary
 }
 
-class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurring.db", null, 1) {
+class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurring.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS recurring_rules(
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                amount REAL NOT NULL,
-                currency_code TEXT NOT NULL,
-                account_id TEXT NOT NULL,
-                category_id TEXT,
-                due_day INTEGER NOT NULL,
-                remind_hour INTEGER NOT NULL DEFAULT 9,
-                remind_minute INTEGER NOT NULL DEFAULT 0,
-                require_salary INTEGER NOT NULL DEFAULT 1,
-                start_period TEXT NOT NULL,
-                last_paid_period TEXT,
-                last_notified_date TEXT,
-                is_active INTEGER NOT NULL DEFAULT 1,
-                is_deleted INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, amount REAL NOT NULL,
+                currency_code TEXT NOT NULL, account_id TEXT NOT NULL, category_id TEXT,
+                due_day INTEGER NOT NULL, remind_hour INTEGER NOT NULL DEFAULT 9,
+                remind_minute INTEGER NOT NULL DEFAULT 0, require_salary INTEGER NOT NULL DEFAULT 1,
+                start_period TEXT NOT NULL, last_paid_period TEXT, last_notified_date TEXT,
+                is_active INTEGER NOT NULL DEFAULT 1, is_deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL, end_date TEXT
             )
         """.trimIndent())
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = onCreate(db)
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE recurring_rules ADD COLUMN end_date TEXT") }
+        }
+    }
 
     @Synchronized
     fun upsertRule(r: RecurringRule) {
@@ -122,9 +143,9 @@ class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurrin
             put("currency_code", r.currencyCode)
             put("account_id", r.accountId)
             if (r.categoryId == null) putNull("category_id") else put("category_id", r.categoryId)
-            put("due_day", r.dueDay.coerceIn(1, 31))
-            put("remind_hour", r.remindHour.coerceIn(0, 23))
-            put("remind_minute", r.remindMinute.coerceIn(0, 59))
+            put("due_day", r.dueDay)
+            put("remind_hour", r.remindHour)
+            put("remind_minute", r.remindMinute)
             put("require_salary", if (r.requireSalary) 1 else 0)
             put("start_period", r.startPeriod)
             if (r.lastPaidPeriod == null) putNull("last_paid_period") else put("last_paid_period", r.lastPaidPeriod)
@@ -132,19 +153,21 @@ class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurrin
             put("is_active", if (r.isActive) 1 else 0)
             put("is_deleted", if (r.isDeleted) 1 else 0)
             put("updated_at", r.updatedAt)
+            if (r.endDate.isNullOrBlank()) putNull("end_date") else put("end_date", r.endDate)
         }
         writableDatabase.insertWithOnConflict("recurring_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     @Synchronized
     fun softDeleteRule(id: String) {
-        val cv = ContentValues().apply {
-            put("is_deleted", 1); put("is_active", 0); put("updated_at", nowIso())
-        }
+        val cv = ContentValues().apply { put("is_deleted", 1); put("updated_at", nowIso()) }
         writableDatabase.update("recurring_rules", cv, "id=?", arrayOf(id))
     }
 
-    @Synchronized fun clearAll() { writableDatabase.delete("recurring_rules", null, null) }
+    @Synchronized
+    fun clearAll() {
+        writableDatabase.delete("recurring_rules", null, null)
+    }
 
     @Synchronized
     fun findById(id: String): RecurringRule? = loadAll().firstOrNull { it.id == id }
@@ -152,10 +175,8 @@ class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurrin
     @Synchronized
     fun loadAll(): List<RecurringRule> {
         val out = mutableListOf<RecurringRule>()
-        readableDatabase.rawQuery(
-            "SELECT * FROM recurring_rules WHERE is_deleted=0 ORDER BY due_day ASC, title ASC", null
-        ).use { c ->
-            fun s(col: String): String? { val i = c.getColumnIndexOrThrow(col); return if (c.isNull(i)) null else c.getString(i) }
+        readableDatabase.rawQuery("SELECT * FROM recurring_rules WHERE is_deleted=0 ORDER BY due_day ASC, title ASC", null).use { c ->
+            fun s(col: String): String? { val i = c.getColumnIndex(col); return if (i < 0 || c.isNull(i)) null else c.getString(i) }
             while (c.moveToNext()) {
                 out.add(RecurringRule(
                     id = c.getString(c.getColumnIndexOrThrow("id")),
@@ -173,7 +194,8 @@ class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurrin
                     lastNotifiedDate = s("last_notified_date"),
                     isActive = c.getInt(c.getColumnIndexOrThrow("is_active")) == 1,
                     isDeleted = c.getInt(c.getColumnIndexOrThrow("is_deleted")) == 1,
-                    updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at"))
+                    updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at")),
+                    endDate = s("end_date")
                 ))
             }
         }
