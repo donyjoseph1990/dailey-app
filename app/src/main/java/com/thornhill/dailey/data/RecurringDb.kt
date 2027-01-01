@@ -27,7 +27,8 @@ data class RecurringRule(
     val isActive: Boolean = true,
     val isDeleted: Boolean = false,
     val updatedAt: String = nowIso(),
-    val endDate: String? = null
+    val endDate: String? = null,
+    val targetBank: String? = null
 )
 
 enum class RuleState { PAUSED, PAID, UPCOMING, WAITING_SALARY, DUE, COMPLETED }
@@ -114,7 +115,7 @@ fun evaluateRuleStatus(rule: RecurringRule, data: AppData, today: LocalDate = Lo
     else RuleState.DUE to salary
 }
 
-class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurring.db", null, 2) {
+class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurring.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS recurring_rules(
@@ -124,13 +125,16 @@ class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurrin
                 remind_minute INTEGER NOT NULL DEFAULT 0, require_salary INTEGER NOT NULL DEFAULT 1,
                 start_period TEXT NOT NULL, last_paid_period TEXT, last_notified_date TEXT,
                 is_active INTEGER NOT NULL DEFAULT 1, is_deleted INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL, end_date TEXT
+                updated_at TEXT NOT NULL, end_date TEXT, target_bank TEXT
             )
         """.trimIndent())
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             runCatching { db.execSQL("ALTER TABLE recurring_rules ADD COLUMN end_date TEXT") }
+        }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE recurring_rules ADD COLUMN target_bank TEXT") }
         }
     }
 
@@ -154,6 +158,7 @@ class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurrin
             put("is_deleted", if (r.isDeleted) 1 else 0)
             put("updated_at", r.updatedAt)
             if (r.endDate.isNullOrBlank()) putNull("end_date") else put("end_date", r.endDate)
+            if (r.targetBank.isNullOrBlank()) putNull("target_bank") else put("target_bank", r.targetBank.trim())
         }
         writableDatabase.insertWithOnConflict("recurring_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -195,7 +200,8 @@ class RecurringDb(context: Context) : SQLiteOpenHelper(context, "dailey_recurrin
                     isActive = c.getInt(c.getColumnIndexOrThrow("is_active")) == 1,
                     isDeleted = c.getInt(c.getColumnIndexOrThrow("is_deleted")) == 1,
                     updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at")),
-                    endDate = s("end_date")
+                    endDate = s("end_date"),
+                    targetBank = s("target_bank")
                 ))
             }
         }
