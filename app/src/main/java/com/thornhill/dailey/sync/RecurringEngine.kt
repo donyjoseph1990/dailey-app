@@ -147,7 +147,7 @@ object RecurringEngine {
             txType = "expense",
             accountId = rule.accountId,
             categoryId = rule.categoryId,
-            sourcePoolId = salaryPool?.id,
+            sourcePoolId = salaryPool?.takeIf { it.currencyCode == rule.currencyCode }?.id,
             amount = rule.amount,
             currencyCode = rule.currencyCode,
             title = rule.title,

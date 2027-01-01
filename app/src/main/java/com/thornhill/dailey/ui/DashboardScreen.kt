@@ -83,20 +83,20 @@ fun DashboardScreen(
         }
         sent to recv
     }
-    val totalExpVisual = remember(expenseTxs, displayCurrency, data.currencies) {
-        expenseTxs.sumOf { convertAmount(it.amount, it.currencyCode, displayCurrency, data.currencies) }.coerceAtLeast(0.01)
-    }
-    val parentExpenseTotals = remember(expenseTxs, catMap) {
-        val grouped = mutableMapOf<String, MutableList<TransactionItem>>()
-        for (tx in expenseTxs) {
-            val cat = catMap[tx.categoryId]
-            val pId = cat?.parentId ?: cat?.id ?: "uncategorized"
-            grouped.getOrPut(pId) { mutableListOf() }.add(tx)
-        }
-        grouped.map { (pId, list) ->
-            val vSum = list.sumOf { convertAmount(it.amount, it.currencyCode, displayCurrency, data.currencies) }
-            Triple(pId, catMap[pId]?.name ?: "Uncategorized", Triple(sumByCurrency(list), list, vSum))
-        }.sortedByDescending { it.third.third }
+    val expenseGroupsByCur = remember(expenseTxs, catMap) {
+        expenseTxs.groupBy { it.currencyCode }.map { (code, curList) ->
+            val curTotal = curList.sumOf { it.amount }
+            val curLatest = curList.maxOfOrNull { parseInstant(it.txAt).toEpochMilli() } ?: 0L
+            val parents = curList.groupBy { tx ->
+                val cat = catMap[tx.categoryId]
+                cat?.parentId ?: cat?.id ?: "uncategorized"
+            }.map { (pId, pList) ->
+                val pSum = pList.sumOf { it.amount }
+                val pLatest = pList.maxOfOrNull { parseInstant(it.txAt).toEpochMilli() } ?: 0L
+                Triple(pId to (catMap[pId]?.name ?: "Uncategorized"), pSum to pLatest, pList)
+            }.sortedByDescending { it.second.second }
+            Triple(code to curTotal, curLatest, parents)
+        }.sortedByDescending { it.second }
     }
 
     var expandedParent by remember { mutableStateOf<String?>(null) }
@@ -253,11 +253,14 @@ fun DashboardScreen(
 
         item {
             DaileyAccentCard(accent = p.red) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(end = 8.dp)) {
                             Text("EXPENSES", fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, color = p.red)
-                            Text(fmtCurrencyMap(expenseByCur, data.currencies, displayCurrency), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (expenseGroupsByCur.size > 1) "Separate by currency · Latest first" else "Latest first",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Surface(onClick = { onQuickAdd("expense") }, shape = RoundedCornerShape(10.dp), color = p.red.copy(alpha = 0.16f)) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -266,16 +269,25 @@ fun DashboardScreen(
                             }
                         }
                     }
-                    orderCurrencies(incomeByCur.keys + expenseByCur.keys, displayCurrency).forEach { code ->
-                        val inc = incomeByCur[code] ?: 0.0
-                        val exp = expenseByCur[code] ?: 0.0
-                        if (inc > 0.0 || exp > 0.0) {
-                            val ratio = if (inc > 0.0) (exp / inc).toFloat() else 1f
-                            val barColor = if (ratio > 1f) p.red else p.blue
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (expenseGroupsByCur.isEmpty()) {
+                        Text("No expenses recorded in this period.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        expenseGroupsByCur.forEachIndexed { idx, (codeTotal, _, parents) ->
+                            val (code, curTotal) = codeTotal
+                            val inc = incomeByCur[code] ?: 0.0
+                            val ratio = if (inc > 0.0) (curTotal / inc).toFloat() else 1f
+                            val barColor = if (inc > 0.0 && curTotal > inc) p.red else p.blue
+                            if (idx > 0) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text(code, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    DaileyBadge(if (inc > 0.0) "${fmtPct(exp, inc)} of income spent" else "${fmtMoney(exp, code, data.currencies)} spent", barColor)
+                                    Text(code, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+                                    DaileyBadge(
+                                        text = if (inc > 0.0) "${fmtMoney(curTotal, code, data.currencies)} · ${fmtPct(curTotal, inc)} spent"
+                                        else "${fmtMoney(curTotal, code, data.currencies)} spent",
+                                        color = barColor
+                                    )
                                 }
                                 LinearProgressIndicator(
                                     progress = { ratio.coerceIn(0f, 1f) },
@@ -283,54 +295,60 @@ fun DashboardScreen(
                                     color = barColor,
                                     trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
                                 )
-                            }
-                        }
-                    }
-                    if (parentExpenseTotals.isEmpty()) {
-                        Text("No expenses recorded in this period.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        parentExpenseTotals.forEach { (pId, pName, triple) ->
-                            val (sumMap, txList, vSum) = triple
-                            val share = (vSum / totalExpVisual).toFloat().coerceIn(0f, 1f)
-                            val isExp = expandedParent == pId
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isExp) 0.9f else 0.55f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(Modifier.fillMaxWidth()) {
-                                    Column(
-                                        Modifier.fillMaxWidth().clickable { expandedParent = if (isExp) null else pId }.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                parents.forEach { (idName, sumLatest, txList) ->
+                                    val (pId, pName) = idName
+                                    val pSum = sumLatest.first
+                                    val latestIso = txList.maxByOrNull { parseInstant(it.txAt).toEpochMilli() }?.txAt
+                                    val share = (pSum / curTotal.coerceAtLeast(0.01)).toFloat().coerceIn(0f, 1f)
+                                    val expKey = "${code}_$pId"
+                                    val isExp = expandedParent == expKey
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (isExp) 0.9f else 0.55f),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                                Icon(if (isExp) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(pName, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Column(Modifier.fillMaxWidth()) {
+                                            Column(
+                                                Modifier.fillMaxWidth().clickable { expandedParent = if (isExp) null else expKey }.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                        Icon(if (isExp) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Column {
+                                                            Text(pName, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            if (latestIso != null) {
+                                                                Text(fmtDateTime(latestIso), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f), maxLines = 1)
+                                                            }
+                                                        }
+                                                    }
+                                                    Text(fmtMoney(pSum, code, data.currencies), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = p.red)
+                                                }
+                                                LinearProgressIndicator(
+                                                    progress = { share },
+                                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                                    color = p.red.copy(alpha = 0.75f),
+                                                    trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                                )
                                             }
-                                            Text(fmtCurrencyMap(sumMap, data.currencies, displayCurrency), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = p.red)
-                                        }
-                                        LinearProgressIndicator(
-                                            progress = { share },
-                                            modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
-                                            color = p.red.copy(alpha = 0.75f),
-                                            trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                                        )
-                                    }
-                                    if (isExp) {
-                                        val subTotals = txList.groupBy { it.categoryId ?: pId }.map { (cid, list) ->
-                                            Triple(cid, catMap[cid]?.name ?: pName, sumByCurrency(list))
-                                        }.sortedByDescending { it.third.values.sum() }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                                        Column(Modifier.padding(start = 26.dp, end = 10.dp, top = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            subTotals.forEach { (cid, cName, cMap) ->
-                                                Row(
-                                                    Modifier.fillMaxWidth().clickable { if (cid != "uncategorized") onCategoryClick(cid) },
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(cName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                    Text(fmtCurrencyMap(cMap, data.currencies, displayCurrency), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            if (isExp) {
+                                                val subTotals = txList.groupBy { it.categoryId ?: pId }.map { (cid, list) ->
+                                                    val sLatest = list.maxOfOrNull { parseInstant(it.txAt).toEpochMilli() } ?: 0L
+                                                    Triple(cid, catMap[cid]?.name ?: pName, list.sumOf { it.amount } to sLatest)
+                                                }.sortedByDescending { it.third.second }
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                                Column(Modifier.padding(start = 26.dp, end = 10.dp, top = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    subTotals.forEach { (cid, cName, cSumLatest) ->
+                                                        Row(
+                                                            Modifier.fillMaxWidth().clickable { if (cid != "uncategorized") onCategoryClick(cid) },
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(cName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                                                            Text(fmtMoney(cSumLatest.first, code, data.currencies), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
