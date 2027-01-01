@@ -457,6 +457,7 @@ fun MoreScreen(
 ) {
     var editingCurrency by remember { mutableStateOf<CurrencyItem?>(null) }
     var manageType by remember { mutableStateOf<String?>(null) }
+    var showPdfDialog by remember { mutableStateOf(false) }
 
     val incomeCount = remember(data.categories) { data.categories.count { !it.isDeleted && it.type == "income" && it.parentId == null } }
     val expCount = remember(data.categories) { data.categories.count { !it.isDeleted && it.type == "expense" } }
@@ -473,13 +474,36 @@ fun MoreScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(email, fontWeight = FontWeight.SemiBold)
                     Text("Last sync: $lastSync", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onSync, enabled = !syncing) {
-                            Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onSync,
+                            enabled = !syncing,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(0.85f).height(38.dp)
+                        ) {
+                            if (syncing) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            else Icon(Icons.Default.Refresh, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (syncing) "Syncing..." else "Sync Now")
+                            Text(if (syncing) "..." else "Sync", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = onExportCsv) { Text("Share CSV") }
+                        FilledTonalButton(
+                            onClick = { showPdfDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1.08f).height(38.dp)
+                        ) {
+                            Text("Share PDF", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onExportCsv,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1.07f).height(38.dp)
+                        ) {
+                            Text("Share CSV", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -591,6 +615,15 @@ fun MoreScreen(
             onDismiss = { manageType = null },
             onUpsertCategory = onUpsertCategory,
             onDeleteCategory = onDeleteCategory
+        )
+    }
+
+    if (showPdfDialog) {
+        PdfExportDialog(
+            data = data,
+            email = email,
+            monthStartDay = monthStartDay,
+            onDismiss = { showPdfDialog = false }
         )
     }
 }

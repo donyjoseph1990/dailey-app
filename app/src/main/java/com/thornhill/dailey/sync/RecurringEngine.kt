@@ -51,7 +51,8 @@ object RecurringEngine {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, RecurringReceiver::class.java).apply { action = ACTION_CHECK_DUE }
         val pi = PendingIntent.getBroadcast(context, ALARM_REQ, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val rules = RecurringDb(context).loadAll().filter { it.isActive }
+        val today = LocalDate.now()
+        val rules = RecurringDb(context).loadAll().filter { it.isActive && !isRuleCompleted(it, today) }
         val now = ZonedDateTime.now(ZoneId.systemDefault())
         val times = if (rules.isEmpty()) listOf(9 to 0) else rules.map { it.remindHour to it.remindMinute }.distinct()
         val nextZdt = times.map { (h, m) ->
@@ -113,61 +114,62 @@ object RecurringEngine {
             Intent(context, RecurringReceiver::class.java).apply { action = ACTION_DISMISS; putExtra(EXTRA_RULE_ID, rule.id) },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val amtText = fmtMoney(rule.amount, rule.currencyCode, currencies)
-        val body = "Today is the due date for ${rule.title} ($amtText). Have you paid it? Mark as paid?"
+        val bankPart = rule.targetBank?.trim()?.takeIf { it.isNotBlank() }?.let { " · → $it" } ?: ""
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle("Due Today: ${rule.title}")
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentTitle("${rule.title} · ${fmtMoney(rule.amount, rule.currencyCode, currencies)}")
+            .setContentText("Due: ${nextDueDateLabel(rule)}$bankPart · Paid?")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openPi)
-            .addAction(android.R.drawable.ic_menu_save, "Yes, Paid", paidPi)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "No / Later", noPi)
+            .addAction(0, "Yes, Paid", paidPi)
+            .addAction(0, "No / Later", noPi)
             .build()
         NotificationManagerCompat.from(context).notify(nid, notif)
     }
 
     @SuppressLint("MissingPermission")
-    fun markRulePaid(context: Context, ruleId: String, showConfirmationNotif: Boolean = true): Boolean {
+    fun markRulePaid(context: Context, ruleId: String, showConfirmationNotif: Boolean = false): Boolean {
         val recDb = RecurringDb(context)
         val rule = recDb.findById(ruleId) ?: return false
         val today = LocalDate.now()
         val curPeriod = YearMonth.from(today).toString()
         if (rule.lastPaidPeriod == curPeriod) return false
-        val db = DaileyDb(context)
-        val data = db.loadAll()
-        val salaryTx = findQualifyingSalary(rule, data, today)
-        if (rule.requireSalary && salaryTx == null) return false
+        val daileyDb = DaileyDb(context)
+        val data = daileyDb.loadAll()
+        val salaryPool = findQualifyingSalary(rule, data, today)
         val monthName = today.month.getDisplayName(TextStyle.FULL, Locale.US)
+        val bankPart = rule.targetBank?.trim()?.takeIf { it.isNotBlank() }?.let { " · → $it" } ?: ""
+        val autoNote = "${rule.title} $monthName$bankPart"
+
         val tx = TransactionItem(
             id = UUID.randomUUID().toString(),
             txType = "expense",
             accountId = rule.accountId,
             categoryId = rule.categoryId,
-            sourcePoolId = salaryTx?.id,
+            sourcePoolId = salaryPool?.id,
             amount = rule.amount,
             currencyCode = rule.currencyCode,
-            note = "${rule.title} $monthName",
+            title = rule.title,
+            note = autoNote,
             txAt = nowIso(),
             updatedAt = nowIso(),
             isDirty = true
         )
-        db.upsertTransaction(tx, markDirty = true)
+        daileyDb.upsertTransaction(tx, markDirty = true)
         recDb.upsertRule(rule.copy(lastPaidPeriod = curPeriod, lastNotifiedDate = today.toString(), updatedAt = nowIso()))
         NotificationManagerCompat.from(context).cancel(notifId(rule.id))
+
         if (showConfirmationNotif && canNotify(context)) {
             createChannel(context)
             val amtText = fmtMoney(rule.amount, rule.currencyCode, data.currencies)
-            val confirm = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_save)
-                .setContentTitle("Expense Recorded: ${rule.title}")
-                .setContentText("Added $amtText (${tx.note})")
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+            val conf = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Paid: ${rule.title}")
+                .setContentText("$amtText$bankPart added to History")
                 .setAutoCancel(true)
                 .build()
-            NotificationManagerCompat.from(context).notify(notifId(rule.id) + 5000, confirm)
+            NotificationManagerCompat.from(context).notify(notifId(rule.id) + 5000, conf)
         }
         return true
     }
