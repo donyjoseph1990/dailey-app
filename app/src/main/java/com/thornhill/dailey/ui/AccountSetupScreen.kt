@@ -186,7 +186,7 @@ fun AccountSetupScreen(
                     }
                 }
             )
-        }
+        },
 
         bottomBar = {
             Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 4.dp) {
