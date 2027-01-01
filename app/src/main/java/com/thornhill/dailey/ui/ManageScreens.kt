@@ -1,4 +1,6 @@
 package com.thornhill.dailey.ui
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -373,66 +375,7 @@ fun AccountsScreen(
     onUpsertAccount: (AccountItem) -> Unit,
     onDeleteAccount: (AccountItem) -> Unit
 ) {
-    val active = remember(data.accounts) { data.accounts.filter { !it.isDeleted } }
-    val balances = remember(data.accounts, data.transactions) { computeBalances(data.accounts, data.transactions) }
-    var editing by remember { mutableStateOf<AccountItem?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
-
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Accounts", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            FilledTonalButton(onClick = { editing = null; showEditor = true }) {
-                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Add")
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        LazyColumn(contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(active, key = { it.id }) { acc ->
-                val bal = balances[acc.id] ?: 0.0
-                Card(modifier = Modifier.fillMaxWidth().clickable { onAccountClick(acc.id) }) {
-                    Row(Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(acc.name, fontWeight = FontWeight.Medium)
-                            Text(
-                                "${acc.groupType.replaceFirstChar { it.uppercase() }} · ${acc.currencyCode}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                fmtMoney(bal, acc.currencyCode, data.currencies),
-                                fontWeight = FontWeight.Bold,
-                                color = if (bal < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                            )
-                            if (acc.currencyCode != displayCurrency) {
-                                Text(
-                                    "≈ ${fmtMoney(convertAmount(bal, acc.currencyCode, displayCurrency, data.currencies), displayCurrency, data.currencies)}",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
-                        IconButton(onClick = { editing = acc; showEditor = true }) {
-                            Icon(Icons.Default.Edit, "Edit account", Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showEditor) {
-        AccountEditorDialog(
-            existing = editing,
-            currencies = data.currencies,
-            onDismiss = { showEditor = false; editing = null },
-            onSave = { acc -> onUpsertAccount(acc); showEditor = false; editing = null },
-            onDelete = { acc -> onDeleteAccount(acc); showEditor = false; editing = null }
-        )
-    }
+    DaileyAccountsScreen(data, displayCurrency, onAccountClick, onUpsertAccount, onDeleteAccount)
 }
 
 @Composable
@@ -470,7 +413,12 @@ fun MoreScreen(
         item { Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(email, fontWeight = FontWeight.SemiBold)
                     Text("Last sync: $lastSync", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -510,7 +458,12 @@ fun MoreScreen(
         }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("App Updates", fontWeight = FontWeight.SemiBold)
                     Text(
@@ -526,7 +479,12 @@ fun MoreScreen(
         }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Income Sources & Categories", fontWeight = FontWeight.SemiBold)
                     Text("$incomeCount income sources · $expCount expense categories/subcategories", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -539,7 +497,12 @@ fun MoreScreen(
         }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Main Display Currency", fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -562,7 +525,12 @@ fun MoreScreen(
         }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Month Start Day (Salary Cycle): Day $monthStartDay", fontWeight = FontWeight.SemiBold)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
