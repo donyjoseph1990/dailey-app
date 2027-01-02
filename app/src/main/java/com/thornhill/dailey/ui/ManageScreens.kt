@@ -397,6 +397,9 @@ fun MoreScreen(
     onDeleteCategory: (CategoryItem) -> Unit,
     onExportCsv: () -> Unit,
     onOpenSetup: () -> Unit = {},
+    smsPendingCount: Int = 0,
+    smsActive: Boolean = false,
+    onOpenSms: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var editingCurrency by remember { mutableStateOf<CurrencyItem?>(null) }
@@ -458,6 +461,27 @@ fun MoreScreen(
             }
         }
 
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Bank SMS Alerts", fontWeight = FontWeight.SemiBold)
+                    val smsTxt = when {
+                        smsPendingCount > 0 -> "$smsPendingCount pending alert(s) waiting for confirmation"
+                        smsActive -> "Active · Listening locally for bank debit/credit SMS"
+                        else -> "Off or SMS permission needed"
+                    }
+                    Text(smsTxt, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FilledTonalButton(onClick = onOpenSms) {
+                        Text(if (smsPendingCount > 0) "Review ($smsPendingCount)" else "Manage / Scan SMS")
+                    }
+                }
+            }
+        }
         item {
             Surface(
                 shape = RoundedCornerShape(14.dp),

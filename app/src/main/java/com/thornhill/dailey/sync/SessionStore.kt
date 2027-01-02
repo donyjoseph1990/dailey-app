@@ -57,6 +57,10 @@ class SessionStore(context: Context) {
         get() = sp.getString("setup_done_user_id", null)
         set(v) = sp.edit().putString("setup_done_user_id", v).apply()
 
+    var smsAutoDetectEnabled: Boolean
+        get() = sp.getBoolean("sms_auto_detect_enabled", true)
+        set(v) = sp.edit().putBoolean("sms_auto_detect_enabled", v).apply()
+
     fun isLoggedIn(): Boolean = !accessToken.isNullOrBlank() && !userId.isNullOrBlank()
 
     fun saveAuth(token: String, refresh: String, expiresIn: Long, uid: String, userEmail: String) {

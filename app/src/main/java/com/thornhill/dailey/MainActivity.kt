@@ -2,6 +2,9 @@ package com.thornhill.dailey
 
 import android.Manifest
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -43,17 +46,21 @@ private enum class SetupGate { CHECKING, NEEDS_SETUP, READY }
 class MainActivity : ComponentActivity() {
     private var resumeTick by mutableStateOf(0)
     private var openRecurringTick by mutableStateOf(0)
+    private var openSmsTick by mutableStateOf(0)
+    private var openSmsId by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (intent?.getBooleanExtra(RecurringEngine.EXTRA_OPEN_RECURRING, false) == true) openRecurringTick++
-        setContent { DaileyTheme { DaileyRoot(resumeTick = resumeTick, openRecurringTick = openRecurringTick) } }
+        if (intent?.getBooleanExtra(SmsEngine.EXTRA_OPEN_SMS, false) == true) { openSmsId = intent.getStringExtra(SmsEngine.EXTRA_SMS_ID); openSmsTick++ }
+        setContent { DaileyTheme { DaileyRoot(resumeTick = resumeTick, openRecurringTick = openRecurringTick, openSmsTick = openSmsTick, openSmsId = openSmsId) } }
     }
     override fun onResume() { super.onResume(); resumeTick++ }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent); setIntent(intent)
         if (intent.getBooleanExtra(RecurringEngine.EXTRA_OPEN_RECURRING, false)) openRecurringTick++
+        if (intent.getBooleanExtra(SmsEngine.EXTRA_OPEN_SMS, false)) { openSmsId = intent.getStringExtra(SmsEngine.EXTRA_SMS_ID); openSmsTick++ }
     }
 }
 
@@ -71,11 +78,12 @@ private fun DaileyTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
+private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int, openSmsTick: Int, openSmsId: String?) {
     val context = LocalContext.current
     val session = remember { SessionStore(context) }
     val db = remember { DaileyDb(context) }
     val recurringDb = remember { RecurringDb(context) }
+    val smsDb = remember { SmsDb(context) }
     val api = remember { SupabaseClient(session, db) }
     val exec = remember { Executors.newSingleThreadExecutor() }
     val updateExec = remember { Executors.newSingleThreadExecutor() }
@@ -101,6 +109,11 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     var recurringRules by remember { mutableStateOf(recurringDb.loadAll()) }
     var showRecurring by remember { mutableStateOf(false) }
     var dismissedIds by remember { mutableStateOf(setOf<String>()) }
+    var pendingSmsList by remember { mutableStateOf(smsDb.loadPending()) }
+    var handledSmsList by remember { mutableStateOf(smsDb.loadHandled()) }
+    var showSmsInbox by remember { mutableStateOf(false) }
+    var dismissedSmsIds by remember { mutableStateOf(setOf<String>()) }
+    var selectedSmsId by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableStateOf(0) }
     var period by remember { mutableStateOf(PeriodFilter.THIS_MONTH) }
     var displayCurrency by remember { mutableStateOf(session.displayCurrency) }
@@ -126,7 +139,7 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     var downloadedApk by remember { mutableStateOf<File?>(null) }
     var needsInstallPerm by remember { mutableStateOf(false) }
 
-    fun reloadLocal() { appData = db.loadAll(); recurringRules = recurringDb.loadAll() }
+    fun reloadLocal() { appData = db.loadAll(); recurringRules = recurringDb.loadAll(); pendingSmsList = smsDb.loadPending(); handledSmsList = smsDb.loadHandled() }
 
     fun runSync() {
         if (syncing || !session.isLoggedIn()) return
@@ -216,6 +229,18 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     LaunchedEffect(Unit) { checkUpdate(manual = false) }
     LaunchedEffect(resumeTick) { if (loggedIn && setupGate == SetupGate.READY) reloadLocal() }
     LaunchedEffect(openRecurringTick) { if (openRecurringTick > 0 && loggedIn && setupGate == SetupGate.READY) { dismissedIds = emptySet(); reloadLocal() } }
+    LaunchedEffect(openSmsTick, setupGate) { if (openSmsTick > 0 && loggedIn && setupGate == SetupGate.READY) { dismissedSmsIds = emptySet(); selectedSmsId = openSmsId; reloadLocal() } }
+    DisposableEffect(context) {
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val id = i.getStringExtra(SmsEngine.EXTRA_SMS_ID)
+                if (id != null) { dismissedSmsIds = dismissedSmsIds - id; selectedSmsId = id }
+                reloadLocal()
+            }
+        }
+        ContextCompat.registerReceiver(context, rx, IntentFilter(SmsEngine.ACTION_SMS_PARSED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { runCatching { context.unregisterReceiver(rx) } }
+    }
     LaunchedEffect(loggedIn) {
         if (loggedIn) {
             val uid = session.userId
@@ -234,7 +259,7 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
     }
     LaunchedEffect(loggedIn, setupGate) {
         if (loggedIn && setupGate == SetupGate.READY) {
-            reloadLocal(); RecurringEngine.createChannel(context)
+            reloadLocal(); RecurringEngine.createChannel(context); SmsEngine.createChannel(context)
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -246,10 +271,14 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
         recurringRules.mapNotNull { r -> val (st, sal) = evaluateRuleStatus(r, appData); if (st == RuleState.DUE) r to sal else null }
     }
     val promptPair = dueRulesNow.firstOrNull { !dismissedIds.contains(it.first.id) }
+    val smsPromptItem = remember(pendingSmsList, dismissedSmsIds, selectedSmsId) {
+        selectedSmsId?.let { id -> pendingSmsList.firstOrNull { it.id == id } }
+            ?: pendingSmsList.firstOrNull { it.id !in dismissedSmsIds }
+    }
 
     fun doSignOut() {
-        db.clearAll(); recurringDb.clearAll(); session.clearAuth()
-        appData = AppData(); recurringRules = emptyList(); showSetupSheet = false
+        db.clearAll(); recurringDb.clearAll(); smsDb.clearAll(); session.clearAuth()
+        appData = AppData(); recurringRules = emptyList(); pendingSmsList = emptyList(); handledSmsList = emptyList(); showSmsInbox = false; dismissedSmsIds = emptySet(); selectedSmsId = null; showSetupSheet = false
         setupSaveError = null; setupCheckError = null; setupGate = SetupGate.CHECKING
         authError = null; authInfo = null; authSuggestRegister = false; tab = 0; loggedIn = false
     }
@@ -297,7 +326,7 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
             saving = setupSaving, errorMsg = setupSaveError, onComplete = { applySetup(it) }
         )
     } else {
-        BackHandler(enabled = !showEntry && !showUpdateDialog && !showRecurring && !showSetupSheet && promptPair == null && tab != 0) {
+        BackHandler(enabled = !showEntry && !showUpdateDialog && !showRecurring && !showSetupSheet && !showSmsInbox && promptPair == null && smsPromptItem == null && tab != 0) {
             filterAccId = null; filterCatId = null; filterPoolId = null; tab = 0
         }
         Scaffold(
@@ -368,6 +397,9 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                             }, "Share Dailey CSV"))
                         },
                         onOpenSetup = { setupSaveError = null; showSetupSheet = true },
+                        smsPendingCount = pendingSmsList.size,
+                        smsActive = session.smsAutoDetectEnabled && SmsEngine.hasReceivePermission(context),
+                        onOpenSms = { reloadLocal(); showSmsInbox = true },
                         onSignOut = { doSignOut() }
                     )
                 }
@@ -399,11 +431,52 @@ private fun DaileyRoot(resumeTick: Int, openRecurringTick: Int) {
                 onDismiss = { showSetupSheet = false; setupSaveError = null }
             )
         }
-        if (promptPair != null && !showEntry && !showRecurring && !showSetupSheet && !showUpdateDialog) {
+        if (promptPair != null && !showEntry && !showRecurring && !showSetupSheet && !showSmsInbox && smsPromptItem == null && !showUpdateDialog) {
             DueBillPromptDialog(
                 rule = promptPair.first, salaryPool = promptPair.second, currencies = appData.currencies,
                 onYesPaid = { RecurringEngine.markRulePaid(context, promptPair.first.id, showConfirmationNotif = false); reloadLocal(); runSync() },
                 onNoLater = { dismissedIds = dismissedIds + promptPair.first.id; RecurringEngine.dismissRuleToday(context, promptPair.first.id) }
+            )
+        }
+        if (showSmsInbox) {
+            SmsInboxDialog(
+                data = appData, pendingList = pendingSmsList, handledList = handledSmsList,
+                onConfirmAdd = { item, t, accId, catId, note ->
+                    if (SmsEngine.confirmAndAdd(context, item, t, accId, catId, note)) {
+                        if (selectedSmsId == item.id) selectedSmsId = null
+                        reloadLocal()
+                        if (t == "income") RecurringEngine.checkAndNotifyDueRules(context)
+                        runSync()
+                    }
+                },
+                onIgnore = { item ->
+                    SmsEngine.ignoreSms(context, item.id)
+                    if (selectedSmsId == item.id) selectedSmsId = null
+                    reloadLocal()
+                },
+                onChanged = { reloadLocal() },
+                onDismiss = { showSmsInbox = false }
+            )
+        }
+        if (smsPromptItem != null && !showEntry && !showRecurring && !showSetupSheet && !showSmsInbox && !showUpdateDialog) {
+            val pos = if (pendingSmsList.size > 1) "${pendingSmsList.indexOfFirst { it.id == smsPromptItem.id } + 1} of ${pendingSmsList.size}" else null
+            SmsTxPromptDialog(
+                item = smsPromptItem, pendingPositionLabel = pos, data = appData,
+                onConfirmAdd = { t, accId, catId, note ->
+                    if (SmsEngine.confirmAndAdd(context, smsPromptItem, t, accId, catId, note)) {
+                        selectedSmsId = null; reloadLocal()
+                        if (t == "income") RecurringEngine.checkAndNotifyDueRules(context)
+                        runSync()
+                    }
+                },
+                onIgnore = {
+                    SmsEngine.ignoreSms(context, smsPromptItem.id)
+                    selectedSmsId = null; reloadLocal()
+                },
+                onLater = {
+                    dismissedSmsIds = dismissedSmsIds + smsPromptItem.id
+                    if (selectedSmsId == smsPromptItem.id) selectedSmsId = null
+                }
             )
         }
     }
