@@ -107,6 +107,28 @@ object SmsEngine {
         return true
     }
 
+    fun handleWalletNotification(context: Context, title: String, body: String, timestampMs: Long): Boolean {
+        return runCatching {
+            val session = SessionStore(context)
+            if (!session.isLoggedIn() || !session.smsAutoDetectEnabled) return@runCatching false
+            val parsed = SmsParser.parseWalletNotification(title, body, timestampMs) ?: return@runCatching false
+            val data = DaileyDb(context).loadAll()
+            val matched = matchAccount(parsed, data.accounts)
+            val item = parsed.copy(matchedAccountId = matched?.id)
+            if (!SmsDb(context).insertIfNew(item)) return@runCatching false
+            createChannel(context)
+            postSmsNotification(context, item, data.currencies)
+            context.sendBroadcast(Intent(ACTION_SMS_PARSED).apply {
+                setPackage(context.packageName)
+                putExtra(EXTRA_SMS_ID, item.id)
+            })
+            true
+        }.getOrElse {
+            android.util.Log.e("DaileyWallet", "Failed handling wallet notification", it)
+            false
+        }
+    }
+
     fun scanRecentInbox(context: Context, daysBack: Int = 7): Int {
         if (!hasReadPermission(context)) return 0
         val session = SessionStore(context)
@@ -160,7 +182,7 @@ object SmsEngine {
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("${item.bankName}$maskPart · $amtTxt")
-            .setContentText("$kindWord SMS$merchPart — Tap to add as ${if (item.txKind == "credit") "Income" else "Expense"}?")
+            .setContentText("$kindWord ${if (item.sender.startsWith("Samsung Wallet")) "Wallet" else "SMS"}$merchPart — Tap to add as ${if (item.txKind == "credit") "Income" else "Expense"}?")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openPi)

@@ -99,7 +99,7 @@ object SmsParser {
 
     private val curToken = """(?:SAR|S\.?R\.?|INR|RS\.?|₹|AED|DHS|QAR|KWD|OMR|BHD|USD|\$|GBP|£|EUR|€|ر\.?س\.?|ريال)"""
     private val numToken = """([0-9][0-9,]*(?:\.[0-9]{1,2})?)"""
-    private val curBeforeRegex = Regex("""(?i)\b?($curToken)\s*$numToken""")
+    private val curBeforeRegex = Regex("""(?i)(?<![A-Za-z])($curToken)\s*$numToken""")
     private val curAfterRegex = Regex("""(?i)$numToken\s*($curToken)""")
     private val cueAmtRegex = Regex("""(?i)\b(?:amt|amount|debited|credited|paid|spent|received|purchase|for|of|by)\s*[:=\-]?\s*$numToken""")
 
@@ -149,7 +149,7 @@ object SmsParser {
     }
 
     private val merchantRegex = Regex(
-        """(?i)(?:\bmerchant\s*[:\-]\s*|\binfo\s*[:\-]\s*|\bpos\s+at\s+|\bat\s+|\bto\s+|\bfrom\s+|لدى\s+)([A-Za-z0-9\u0600-\u06FF\s&'\.\-_/]{2,34})"""
+        """(?i)(?:\bmerchant\s*[:\-]\s*|\binfo\s*[:\-]\s*|\bpos\s+at\s+|\bat\s*[:\-]?\s*|\bto\s*[:\-]?\s*|\bfrom\s*[:\-]?\s*|لدى\s+)([A-Za-z0-9\u0600-\u06FF\s&'\.\-_/]{2,34})"""
     )
 
     private fun extractMerchant(txClause: String, bankName: String): String? {
@@ -193,7 +193,7 @@ object SmsParser {
         val mask = extractAccountMask(body)
         val merchant = extractMerchant(txClause, bankName)
         val bucket = timestampMs / 120_000L
-        val dedup = sha256Short("${sender.uppercase(Locale.US)}|$txKind|$currency|${String.format(Locale.US, "%.2f", amount)}|${mask ?: ""}|$bucket")
+        val dedup = sha256Short("${bankName.uppercase(Locale.US)}|$txKind|$currency|${String.format(Locale.US, "%.2f", amount)}|$bucket")
 
         return PendingSmsTx(
             id = UUID.randomUUID().toString(),
@@ -206,6 +206,51 @@ object SmsParser {
             currencyCode = currency,
             merchant = merchant,
             rawBody = rawBody.trim().take(500),
+            txAtIso = Instant.ofEpochMilli(timestampMs).toString()
+        )
+    }
+
+    private val walletIgnoreRegex = Regex(
+        """\b(otp|one[- ]time|verification|verify|passcode|cvv|secret code|declined|failed|unsuccessful|insufficient|rejected|cancelled|not completed|added to|ready to use|removed|expired|suspended|reward|points|coupon|promo|boarding|ticket|check[- ]in)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun parseWalletNotification(title: String, rawText: String, timestampMs: Long): PendingSmsTx? {
+        val cleanTitle = normalizeDigits(title).replace("\r", " ").replace("\n", " ").trim()
+        val cleanBody = normalizeDigits(rawText).replace("\r", " ").replace("\n", " ").trim()
+        if (cleanBody.length < 4) return null
+        val full = "$cleanTitle $cleanBody".trim()
+        if (walletIgnoreRegex.containsMatchIn(full)) return null
+        val amtCur = extractAmountAndCurrency(cleanBody, cleanTitle)
+            ?: extractAmountAndCurrency(full, cleanTitle) ?: return null
+        val (amount, currency) = amtCur
+        val txKind = if (creditRegex.containsMatchIn(full) || creditArabic.any { full.contains(it) }) "credit" else "debit"
+        val bankName = detectBankName(cleanTitle, full)
+        val mask = extractAccountMask(full)
+        val stripped = cleanBody
+            .replace("₹", " ₹ ")
+            .replace(curBeforeRegex, " ")
+            .replace(curAfterRegex, " ")
+            .replace(Regex("""(?i)\b(approved|completed)\b"""), " ")
+            .replace(Regex("""[\-–—|•·:]+"""), " ")
+            .replace(Regex("""(?i)^\s*(?:at|to|from)\s+"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val merchant = stripped.takeIf { it.length >= 2 && !it.equals(bankName, true) }?.take(36)
+            ?: extractMerchant(cleanBody, bankName)
+        val bucket = timestampMs / 120_000L
+        val dedup = sha256Short("${bankName.uppercase(Locale.US)}|$txKind|$currency|${String.format(Locale.US, "%.2f", amount)}|$bucket")
+        return PendingSmsTx(
+            id = UUID.randomUUID().toString(),
+            dedupKey = dedup,
+            sender = "Samsung Wallet · ${cleanTitle.ifBlank { bankName }}",
+            bankName = bankName,
+            accountMask = mask,
+            txKind = txKind,
+            amount = amount,
+            currencyCode = currency,
+            merchant = merchant,
+            rawBody = listOf(cleanTitle, cleanBody).filter { it.isNotBlank() }.joinToString(" — ").take(500),
             txAtIso = Instant.ofEpochMilli(timestampMs).toString()
         )
     }
